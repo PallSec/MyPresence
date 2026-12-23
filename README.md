@@ -1,22 +1,21 @@
 # MyPresence
 
 Aplikasi Android yang menampilkan aplikasi yang sedang kamu buka sebagai
-**Discord Rich Presence** — tanpa login di MyPresence dan tanpa token
-akun Discord.
+**Discord Rich Presence** — login Discord OAuth2 PKCE resmi, tanpa kata
+sandi atau token akun yang diminta.
 
 - Flutter (Dart) + Kotlin + JNI/C++
-- Discord Social SDK resmi **1.10+** (Android, presence tanpa login
-  lewat RPC ke aplikasi Discord yang terpasang)
+- Discord Social SDK resmi **1.11.25943** (Android)
 - Minimal Android 7.0 (API 24)
 - Foreground service native: status tetap muncul saat diminimize,
   berganti saat pindah aplikasi, dan hilang saat kembali ke layar utama
 - Bahasa Indonesia, tema gelap ala Discord
 - APK di-build lewat **GitHub Actions** (tidak perlu komputer)
 
-> **Penting:** APK yang di-build dari repo ini tanpa file SDK adalah
-> **build preview** — UI dan deteksi aplikasi jalan, tetapi tidak ada
-> yang dikirim ke Discord. Untuk mengirim presence, ikuti Bagian 2
-> (repo private + SDK resmi).
+> **Penting:** APK yang di-build tanpa SDK adalah **build preview** —
+> UI dan deteksi aplikasi jalan, tetapi tidak ada yang dikirim ke
+> Discord. Untuk build full, gunakan mode `full` (SDK diunduh dari
+> release tag `sdk`).
 
 ---
 
@@ -24,10 +23,10 @@ akun Discord.
 
 1. [Daftar isi](#daftar-isi)
 2. [Bagian 1 — Build pertama (preview, 5 menit, dari HP)](#bagian-1--build-pertama-preview-5-menit-dari-hp)
-3. [Bagian 2 — Siapkan Application ID & SDK resmi (repo private)](#bagian-2--siapkan-application-id--sdk-resmi-repo-private)
+3. [Bagian 2 — Application ID, redirect, dan SDK resmi](#bagian-2--application-id-redirect-dan-sdk-resmi)
 4. [Bagian 3 — Build FULL dan instal APK](#bagian-3--build-full-dan-instal-apk)
 5. [Bagian 4 — Pakai aplikasi di HP](#bagian-4--pakai-aplikasi-di-hp)
-6. [Bagian 5 — Pengujian Tahap 1 (wajib)](#bagian-5--pengujian-tahap-1-wajib)
+6. [Bagian 5 — Peta tahap & status pengujian](#bagian-5--peta-tahap--status-pengujian)
 7. [Fitur](#fitur)
 8. [Arsitektur teknis](#arsitektur-teknis)
 9. [Menjalankan di komputer (opsional)](#menjalankan-di-komputer-opsional)
@@ -52,129 +51,171 @@ deteksi foreground. Status di Beranda akan menampilkan
 
 ---
 
-## Bagian 2 — Siapkan Application ID & SDK resmi (repo private)
+## Bagian 2 — Application ID, redirect, dan SDK resmi
 
-### 2.1 Buat aplikasi Discord
+Data proyek sudah ditetapkan:
 
-1. Buka https://discord.com/developers/applications di browser HP.
-2. **New Application** → beri nama `MyPresence` → buat.
-3. Salin **Application ID** (angka panjang) — ini **bukan** secret dan
-   **bukan** token. Simpan sementara di catatan HP.
-4. Di sidebar aplikasi, buka **Discord Social SDK** dan ikuti alur
-   pengaktifan (Getting Started) bila diminta.
-5. Tab **OAuth2 → Redirects**: tambahkan
-   `discord-<APPLICATION_ID>:/authorize/callback`
-   (ganti `<APPLICATION_ID>` dengan ID kamu). Wajib untuk login
-   opsional. Simpan perubahan.
-6. Untuk login opsional: aktifkan **Public Client** di tab OAuth2.
-   (Presence tanpa login tidak butuh langkah ini.)
+- **Application ID**: `1585171308965134538` — dibaca dari GitHub
+  Secret `DISCORD_APP_ID`, tidak ditulis di kode.
+- **Redirect OAuth2**: `discord-1585171308965134538:/authorize/callback`
+  — sudah didaftarkan di Developer Portal.
+- **SDK**: `DiscordSocialSdk-1.11.25943.zip` di GitHub Release repo ini,
+  tag **`sdk`**.
 
-### 2.2 Unduh SDK resmi
+Satu-satunya hal yang perlu kamu siapkan di Portal:
 
-1. Di aplikasi yang sama, buka **Discord Social SDK → Downloads**.
-2. Unduh paket **Android (C++ standalone), versi 1.10 atau lebih baru**.
-3. Ekstrak ZIP-nya, lalu ambil **`lib/release/discord_partner_sdk.aar`**
-   (jangan folder `debug` — ukurannya ~150 MB per ABI).
-4. Simpan file `.aar` di HP. Jangan unggah ke repo public.
+1. Buka https://discord.com/developers/applications → aplikasi
+   `MyPresence` (ID di atas).
+2. Aktifkan **Discord Social SDK** (Getting Started) bila belum.
+3. Tab **OAuth2**: aktifkan **Public Client** (wajib untuk login
+   PKCE tanpa server sendiri) dan pastikan redirect di atas ada.
+   Simpan perubahan.
 
-### 2.3 Buat repo PRIVATE untuk SDK
+> Aplikasi ini **tidak pernah** meminta kata sandi, token akun,
+> client secret, atau token bot. Login memakai OAuth2 PKCE resmi
+> (scope `GetDefaultPresenceScopes`) dan token disimpan di Keystore
+> perangkat.
 
-1. Di GitHub (HP), buat repository baru: **Private**, nama bebas,
-   misalnya `MyPresence-SDK`. Jangan centang "Initialize with README"
-   pun boleh.
-2. Unggah `discord_partner_sdk.aar` ke repo private itu.
-   - Ukuran AAR biasanya > 25 MB, jadi GitHub web menolak unggahan
-     langsung. Pecah dulu menjadi bagian 20 MB:
-     `discord_partner_sdk.aar.part01`, `.part02`, … — workflow akan
-     menggabungkannya secara otomatis. (Di HP tanpa komputer ini sulit;
-     alternatif: unggah lewat aplikasi GitHub Desktop atau minta bantuan
-     seseorang mengunggah AAR utuhnya sekali. Struktur repo private yang
-     sama tetap dipakai.)
-3. Buat **fine-grained personal access token** (Settings GitHub →
-   Developer settings → Personal access tokens → Fine-grained tokens):
-   - Resource owner: akun kamu
-   - Repository access: **only** repo private SDK itu
-   - Permission: **Contents: Read-only**
-   - Masa berlaku: pendek (mis. 30–90 hari) — perbarui bila kedaluwarsa.
-   Simpan tokennya di catatan HP. **Jangan pernah bagikan token ini.**
+### Secret yang dibutuhkan
 
-### 2.4 Isi Secret & Variable di repo aplikasi
+Di repo **MyPresence** → **Settings → Secrets and variables →
+Actions → Secrets**:
 
-Di repo **MyPresence** (bukan repo SDK):
+| Secret | Isi |
+|--------|-----|
+| `DISCORD_APP_ID` | `1585171308965134538` (angka di atas) |
+| `KEYSTORE_BASE64` | Keystore dikodekan base64 (opsional, lihat Bagian Signing) |
+| `KEYSTORE_PASSWORD` | Kata sandi keystore (opsional) |
+| `KEY_ALIAS` | Alias key (opsional) |
+| `KEY_PASSWORD` | Kata sandi key (opsional) |
 
-1. **Settings → Secrets and variables → Actions → Secrets**, tambahkan:
-   - `DISCORD_APP_ID` = Application ID dari Portal
-   - `DISCORD_SDK_TOKEN` = token fine-grained dari 2.3
-2. Tab **Variables**, tambahkan:
-   - `DISCORD_SDK_PRIVATE_REPO` = `username/MyPresence-SDK`
-   - (opsional) `DISCORD_SDK_ASSET` = `discord_partner_sdk.aar`
-     bila nama file di repo private berbeda.
-
-> Application ID juga bisa dipakai sebagai Secret (sesuai permintaan)
-> — workflow tidak pernah mencetak nilainya ke log.
+Tidak ada lagi repo private, `DISCORD_SDK_TOKEN`, atau file `.part*`.
+Workflow mode `full` mengunduh ZIP dari release tag `sdk` memakai
+`GITHUB_TOKEN` bawaan Actions dan mengekstrak hanya
+`discord_partner_sdk.aar` Android-nya.
 
 ---
 
 ## Bagian 3 — Build FULL dan instal APK
 
 1. **Actions → Build APK → Run workflow** → mode **full**.
-2. Jika konfigurasi kurang, workflow gagal dengan pesan jelas
-   (mis. "Mode full butuh DISCORD_SDK_TOKEN…") — perbaiki Bagian 2.4.
+2. Jika `DISCORD_APP_ID` belum diisi, workflow gagal dengan pesan
+   jelas — isi Secret-nya lalu jalankan lagi.
 3. Setelah hijau, unduh artifact `mypresence-apk-full` dan instal
-   seperti Bagian 1. Build ini **memuat SDK resmi** dan
-   Application ID kamu.
+   seperti Bagian 1. Build ini memuat SDK resmi dan Application ID
+   kamu.
 
 Setiap push ke `main` yang menyentuh `lib/`, `android/`, atau
 `pubspec.yaml` juga otomatis membangun build preview.
 
 ---
 
-## Bagian 4 — Pakai aplikasi di HP
+## Signing key tetap dari HP
 
-1. Buka **MyPresence** → tab **Izin**.
-   - Beri **Akses penggunaan** (wajib).
-   - Izinkan **Notifikasi** (Android 13+).
-   - Set **pengecualian penghemat baterai** ke "Tidak dibatasi".
-   - Pastikan aplikasi **Discord terpasang dan masuk**.
-2. Tab **Aplikasi**: cari aplikasi, lalu aktifkan toggle (default
-   **semua mati**). Ketuk baris untuk mengatur mode:
-   - **Otomatis**: nama asli aplikasi, Playing, timer, gambar default.
-   - **Custom**: tipe (Playing, Listening, Watching, Competing), nama,
-     judul, keterangan, link foto besar/kecil, timer on/off,
-     maksimal 2 tombol.
-   - Pratinjau muncul sebelum disimpan.
-3. Tab **Beranda**: aktifkan **Foreground service**, lalu buka
-   aplikasi yang sudah diaktifkan. Status muncul di Discord dan
-   berubah mengikuti aplikasi; kembali ke layar utama untuk
-   menghapusnya.
-4. **Pengaturan**: ekspor/impor konfigurasi JSON. Login Discord
-   opsional ada di tab **Akun** (OAuth2 PKCE resmi).
+Tanpa signing key tetap, setiap build baru (debug signing) tidak bisa
+meng-upgrade instalasi lama — kamu harus uninstall dulu, dan
+pengaturan/token ikut hilang. Ikuti ini **sekali**, dari HP:
+
+### Langkah 1 — Buat keystore dengan Termux
+
+1. Instal **Termux** dari F-Droid (bukan Play Store, versi Termux
+   Play Store sudah tidak dipelihara).
+2. Di Termux, ketik:
+
+   ```sh
+   pkg update && pkg install openjdk -y
+   keytool -genkeypair -v -keystore ~/mypresence-release.jks \
+     -alias mypresence -keyalg RSA -keysize 2049 -validity 10000
+   ```
+
+   Catat **store password** dan **key password** yang kamu ketik.
+   (Jika Termux meminta `JAVA_HOME`, ikuti petunjuknya; `keytool`
+   dari paket `openjdk` umumnya langsung bisa dipakai.)
+
+### Langkah 2 — Salin keystore ke repo private (cadangan)
+
+Simpan `~/mypresence-release.jks` di tempat aman (mis. repo private
+terpisah atau manajer kata sandi). Jika file ini hilang, **tidak ada
+yang bisa menandatangani update** dengan key yang sama lagi.
+
+### Langkah 3 — Kodekan base64 dan isi Secret
+
+```sh
+base64 -w0 ~/mypresence-release.jks > ~/mypresence-release.b64
+```
+
+Buka file `.b64` di Termux (`nano ~/mypresence-release.b64`), salin
+seluruh isinya (satu baris panjang), lalu di GitHub isi Secret:
+
+- `KEYSTORE_BASE64` = isi file `.b64`
+- `KEYSTORE_PASSWORD` = store password dari Langkah 1
+- `KEY_ALIAS` = `mypresence`
+- `KEY_PASSWORD` = key password dari Langkah 1
+
+Jalankan workflow mode `full` lagi: artifact menjadi
+`MyPresence-full-release-*.apk`. Ke depannya instal APK baru di atas
+instalasi lama — tidak perlu uninstall.
+
+> Bila Secret keystore belum diisi, workflow tetap membangun
+> `*-debug-*.apk` yang bisa diuji, tetapi tidak bisa di-upgrade.
 
 ---
 
-## Bagian 5 — Pengujian Tahap 1 (wajib)
+## Bagian 4 — Pakai aplikasi di HP
 
-Tahap 1 adalah satu tombol "Playing Test" + verifikasi service.
+1. **Login dulu** (wajib): tab **Akun** → **Hubungkan dengan Discord**.
+   Discord akan membuka aplikasi/browser untuk persetujuan; setelah
+   kembali ke MyPresence, status menjadi terhubung. Tombol
+   **Putuskan Akun** menghapus token dan memutuskan sesi.
+   Token diperbarui otomatis (`Client::RefreshToken`) sebelum
+   kedaluwarsa; bila gagal, aplikasi meminta masuk lagi.
+2. Tab **Izin**: akses penggunaan (wajib), notifikasi (Android 13+),
+   pengecualian penghemat baterai.
+3. Tab **Aplikasi**: cari aplikasi, aktifkan toggle (default
+   **semua mati**). Ketuk baris untuk mode Otomatis atau Custom
+   (pratinjau sebelum disimpan).
+4. Tab **Beranda**: tombol uji, lalu aktifkan **Foreground service**.
+   Status berganti mengikuti aplikasi dan hilang saat kembali ke
+   layar utama.
+5. **Pengaturan**: ekspor/impor JSON.
 
-1. Instal build **FULL** (Bagian 3) dan lengkapi izin (Bagian 4).
-2. Di **Beranda**, tekan **"Uji: Playing Test"**.
-   - Sukses: pesan "Terkirim ke Discord…". Periksa profil Discord
-     (minta teman melihat, karena tombol tidak terlihat dari profil
-     sendiri).
-3. **Minimize** MyPresence, buka aplikasi lain, lalu tekan **Home**
-   lagi — status tetap ada. Buka aplikasi lain yang diaktifkan di
-   tab Aplikasi — status berganti.
-4. Uji tipe lain: ganti chip ke **Listening**, **Watching**, dan
-   **Competing**, tekan tombol uji untuk masing-masing, dan
-   konfirmasi labelnya berubah di Discord.
-5. Tekan **"Hapus Status"** — status hilang dari Discord.
-6. Tekan tombol **"Uji: Playing Test"** lagi — status muncul kembali.
+---
 
-Catatan kejujuran: tahap ini tidak bisa diverifikasi otomatis di
-CI (butuh HP + aplikasi Discord yang masuk). Jika gagal di HP,
-periksa urutan: SDK terpasang di build ini? → Application ID terisi?
-→ Discord terpasang & masuk? → izin akses penggunaan diberikan?
-→ service berjalan? Semua ditampilkan di kartu "Status koneksi".
+## Bagian 5 — Peta tahap & status pengujian
+
+Kerja dilakukan bertahap dan **berhenti di akhir tiap tahap** menunggu
+hasil tes/log dari HP. Status di bawah diperbarui setiap tahap.
+
+| Tahap | Isi | Status |
+|-------|-----|--------|
+| 1 | Build full + login PKCE + tombol “Playing Test” muncul di Discord | 🔧 Sedang dikerjakan (kode selesai, belum diuji di HP/CI) |
+| 2 | Tes minimize + tipe selain Playing | ⏳ Menunggu Tahap 1 |
+| 3 | Deteksi otomatis (service, timer, hemat baterai) | ⏳ Menunggu Tahap 2 |
+| 4 | Mode custom penuh | ⏳ Menunggu Tahap 3 |
+| 5 | Ikon aplikasi, layar awal, rapikan UI, versi 1.0.0 | ⏳ Menunggu Tahap 4 |
+
+### Tahap 1 — tes yang diminta
+
+1. Instal build **FULL** (Bagian 3), pastikan `DISCORD_APP_ID` terisi
+   dan Public Client aktif di Portal.
+2. Tab **Akun** → **Hubungkan dengan Discord** → setujui di Discord.
+   Status harus berubah menjadi “terhubung”.
+3. Tab **Beranda** → **“Uji: Playing Test”**.
+   - Sukses: pesan “Terkirim ke Discord…”. Periksa profil lewat
+     teman (tombol tidak terlihat dari profil sendiri).
+4. Tekan **“Hapus Status”** — status hilang dari Discord.
+5. Tekan tombol uji lagi — status muncul kembali.
+
+Jika gagal, kirimkan saya log run GitHub Actions dan/atau teks error
+yang muncul di aplikasi. Periksa urutan: SDK terpasang? →
+Application ID terisi? → internet? → Discord terpasang? → sudah
+login? Semua ditampilkan di kartu “Status koneksi” Beranda.
+
+**Belum diuji**: build CI mode full, login PKCE di perangkat nyata,
+dan publikasi presence. SDK tidak bisa diunduh di lingkungan
+pengembangan ini (host release-assets diblokir), sehingga kecocokan
+header diverifikasi terhadap referensi `discordpp.h` resmi yang
+terpublikasi, bukan header dari ZIP 1.11.25943 itu sendiri.
 
 ---
 
@@ -187,7 +228,7 @@ periksa urutan: SDK terpasang di build ini? → Application ID terisi?
 | 3 | Foreground service native, status berganti/hilang | ✅ |
 | 4 | Mode Otomatis & Custom (4 tipe, foto, timer, ≤2 tombol) | ✅ |
 | 5 | Pratinjau sebelum disimpan | ✅ |
-| 6 | Tanpa login (RPC via Discord terpasang) + OAuth2 PKCE opsional | ✅ |
+| 6 | Login OAuth2 PKCE wajib (scope presence, auto-refresh, Putuskan Akun) | ✅ (belum diuji di HP) |
 | 7 | Penyimpanan lokal + ekspor/impor JSON | ✅ |
 | 8 | Panduan izin: penggunaan, notifikasi, baterai | ✅ |
 | 9 | Tema gelap Discord, bahasa Indonesia | ✅ |
@@ -237,7 +278,7 @@ DISCORD_APP_ID=<id> flutter build apk --debug
 
 | Gejala | Periksa |
 |--------|---------|
-| Beranda: "PREVIEW — tanpa SDK" | Build ini tanpa AAR. Gunakan mode `full` + repo private (Bagian 2). |
+| Beranda: "PREVIEW — tanpa SDK" | Build ini tanpa AAR. Gunakan mode `full` (SDK dari release tag `sdk`). |
 | Tombol uji: "Gagal terkirim" | SDK terpasang? ID terisi? Discord masuk? Izin penggunaan? |
 | Status hilang saat layar mati | Pengecualian penghemat baterai belum dikecualikan (tab Izin). |
 | Daftar aplikasi kosong | `QUERY_ALL_PACKAGES` tidak terpasang / build lama. |

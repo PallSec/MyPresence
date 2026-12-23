@@ -150,6 +150,10 @@ class MainActivity : FlutterActivity() {
                 "authStatus" -> result.success(native.authStatus())
                 "exchangeAuth" -> result.success(native.exchangeAuth())
                 "takeTokens" -> result.success(native.takeTokens())
+                "refreshToken" -> {
+                    val token = call.argument<String>("refreshToken") ?: ""
+                    result.success(native.refreshToken(token))
+                }
                 "restoreToken" -> {
                     val token = call.argument<String>("accessToken") ?: ""
                     result.success(native.restoreToken(token))
@@ -236,6 +240,7 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                 }
+                "isOnline" -> result.success(isOnline())
                 "isDiscordInstalled" -> result.success(DiscordNative.isDiscordInstalled(packageManager))
                 "openDiscord" -> {
                     runCatching {
@@ -337,6 +342,20 @@ class MainActivity : FlutterActivity() {
             null
         }
     }
+
+    private fun isOnline(): Boolean = runCatching {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val network = cm.activeNetwork ?: return false
+            cm.getNetworkCapabilities(network)?.hasCapability(
+                android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            ) == true
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }.getOrDefault(false)
 
     private fun hasUsageAccess(): Boolean {
         val appOps = getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager

@@ -1,13 +1,14 @@
 // MyPresence — JNI bridge ke Discord Social SDK (discordpp).
 //
-// Sumber kebenaran API (dibaca dari dokumentasi resmi, bukan ditebak):
+// Sumber kebenaran API (dibaca dari dokumentasi resmi / referensi
+// discordpp.h yang terpublikasi, bukan ditebak):
 //  - Setting Rich Presence:
 //    https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence
-//    Jalur tanpa login (Android, Social SDK 1.10+):
-//      1. client->SetApplicationId(APPLICATION_ID)
-//      2. susun discordpp::Activity
-//      3. client->UpdateRichPresence(activity, callback)
-//    TIDAK memakai Client::Connect / Client::Authorize untuk presence.
+//      client->SetApplicationId(APPLICATION_ID) lalu
+//      client->UpdateRichPresence(activity, callback)
+//    Presence dapat diterbitkan tanpa login (RPC), tetapi MyPresence
+//    mewajibkan login OAuth2 PKCE terlebih dahulu, lalu tetap memakai
+//    SetApplicationId + UpdateRichPresence setelah Connect().
 //  - discordpp::Activity / ActivityAssets / ActivityButton /
 //    ActivityTimestamps: https://discord.com/developers/docs/social-sdk/
 //    (SetType, SetName, SetDetails, SetState, SetAssets, SetTimestamps,
@@ -16,7 +17,12 @@
 //  - Account Linking on Mobile:
 //    https://docs.discord.com/developers/discord-social-sdk/development-guides/account-linking-on-mobile
 //    (Client::CreateAuthorizationCodeVerifier, Client::Authorize,
-//     Client::GetToken, Client::UpdateToken, Client::Connect).
+//     Client::GetToken, Client::UpdateToken, Client::Connect,
+//     Client::GetDefaultPresenceScopes, Client::RefreshToken,
+//     Client::RevokeToken, Client::Disconnect,
+//     Client::SetStatusChangedCallback, Client::SetTokenExpirationCallback).
+//    TokenExpirationCallback adalah Function<void()> (tanpa parameter).
+//    Refresh tokens berputar: nilai baru harus menggantikan yang lama.
 //  - discordpp::RunCallbacks() harus dipanggil berkala; thread pompa
 //    di bawah melakukannya setiap 50 ms selama service berjalan.
 //
@@ -53,15 +59,32 @@ uint64_t g_appId = 0;
 std::atomic<int> g_updateResult{0};
 std::string g_lastError;
 
-// State OAuth PKCE opsional.
+// State OAuth PKCE.
 std::mutex g_authMutex;
 std::string g_pendingVerifier;
 std::string g_pendingCode;
 std::string g_pendingRedirectUri;
-std::string g_authState = "idle"; // idle|waiting|code_ready|exchanging|linked|error
+std::string g_authState = "idle"; // idle|waiting|code_ready|exchanging|linked|error|needs_refresh
 std::string g_authError;
 std::string g_lastAccessToken;   // diambil sekali oleh Dart via nativeTakeTokens()
 std::string g_lastRefreshToken;
+int32_t g_lastExpiresIn = 0;      // detik, dari callback TokenExchange
+
+// Status koneksi: nilai Client::Status (0 Disconnected ... 3 Ready ...).
+std::atomic<int> g_statusCode{0};
+bool g_callbacksRegistered = false;
+
+std::string statusToString(int code) {
+    switch (code) {
+        case 1: return "Connecting";
+        case 2: return "Connected";
+        case 3: return "Ready";
+        case 4: return "Reconnecting";
+        case 5: return "Disconnecting";
+        case 6: return "HttpWait";
+        default: return "Disconnected";
+    }
+}
 
 void startPump() {
     if (g_pumpRunning.exchange(true)) return;
@@ -145,9 +168,23 @@ bool initClient(uint64_t appId) {
     if (appId == 0) return false;
     if (!g_client) {
         g_client = std::make_shared<discordpp::Client>();
+        if (!g_callbacksRegistered) {
+            g_callbacksRegistered = true;
+            // OnStatusChanged(status, error, errorDetail) — lihat
+            // discordpp::Client::OnStatusChanged di referensi header.
+            g_client->SetStatusChangedCallback(
+                [](discordpp::Client::Status status, discordpp::Client::Error,
+                   int32_t) {
+                    g_statusCode.store(static_cast<int>(status));
+                });
+            // TokenExpirationCallback adalah Function<void()>.
+            g_client->SetTokenExpirationCallback([]() {
+                std::lock_guard<std::mutex> lock(g_authMutex);
+                if (g_authState == "linked") g_authState = "needs_refresh";
+            });
+        }
     }
     g_appId = appId;
-    // Tanpa Connect(): presence lewat RPC ke aplikasi Discord (1.10+).
     g_client->SetApplicationId(appId);
     startPump();
     return true;
@@ -360,7 +397,8 @@ Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
         state = g_authState;
         error = g_authError;
     }
-    std::string json = "{\"state\":\"" + state + "\",\"error\":\"" + error + "\"}";
+    std::string json = "{\"state\":\"" + state + "\",\"error\":\"" + error +
+                       "\",\"status\":\"" + statusToString(g_statusCode.load()) + "\"}";
     return stdToJstring(env, json);
 }
 
@@ -378,7 +416,7 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
     g_client->GetToken(g_appId, code, verifier, redirectUri,
         [](discordpp::ClientResult result, std::string accessToken,
            std::string refreshToken, discordpp::AuthorizationTokenType tokenType,
-           int32_t /*expiresIn*/, std::string /*scope*/) {
+           int32_t expiresIn, std::string /*scope*/) {
             std::lock_guard<std::mutex> lock(g_authMutex);
             if (!result.Successful()) {
                 g_authState = "error";
@@ -390,6 +428,7 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
             // dengan flutter_secure_storage (Keystore). Tidak dicetak/log.
             g_lastAccessToken = accessToken;
             g_lastRefreshToken = refreshToken;
+            g_lastExpiresIn = expiresIn;
             g_authState = "linked";
             (void)tokenType;
         });
@@ -399,25 +438,66 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jstring JNICALL
 Java_id_mypresence_app_DiscordNative_nativeTakeTokens(JNIEnv* env, jclass) {
     std::string access, refresh;
+    int32_t expiresIn = 0;
     {
         std::lock_guard<std::mutex> lock(g_authMutex);
         access = g_lastAccessToken;
         refresh = g_lastRefreshToken;
+        expiresIn = g_lastExpiresIn;
         g_lastAccessToken.clear();
         g_lastRefreshToken.clear();
+        g_lastExpiresIn = 0;
     }
-    std::string json = "{\"accessToken\":\"" + access + "\",\"refreshToken\":\"" + refresh + "\"}";
+    std::string json = "{\"accessToken\":\"" + access + "\",\"refreshToken\":\"" + refresh +
+                      "\",\"expiresIn\":" + std::to_string(expiresIn) + "}";
     return stdToJstring(env, json);
+}
+
+// Memperbarui access token dari refresh token tersimpan.
+// Client::RefreshToken(applicationId, refreshToken, TokenExchangeCallback).
+// Refresh token Discord berputar: Dart wajib menimpa nilai lama.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeRefreshToken(JNIEnv* env, jclass, jstring refreshToken) {
+    if (!g_client) return JNI_FALSE;
+    std::string token = jstringToStd(env, refreshToken);
+    if (token.empty()) return JNI_FALSE;
+    g_client->RefreshToken(g_appId, token,
+        [](discordpp::ClientResult result, std::string accessToken,
+           std::string refreshToken, discordpp::AuthorizationTokenType tokenType,
+           int32_t expiresIn, std::string /*scope*/) {
+            std::lock_guard<std::mutex> lock(g_authMutex);
+            if (!result.Successful()) {
+                g_authState = "error";
+                g_authError = "RefreshToken gagal";
+                return;
+            }
+            g_lastAccessToken = accessToken;
+            g_lastRefreshToken = refreshToken;
+            g_lastExpiresIn = expiresIn;
+            g_authState = "linked";
+            (void)tokenType;
+        });
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv* env, jclass, jstring accessToken) {
     std::string token = jstringToStd(env, accessToken);
     if (!g_client || token.empty()) return JNI_FALSE;
+    // UpdateToken lalu Connect() hanya bila UpdateToken sukses
+    // (pola resmi di dokumentasi Account Linking).
     g_client->UpdateToken(discordpp::AuthorizationTokenType::Bearer, token,
         [](discordpp::ClientResult result) {
             if (result.Successful()) {
+                {
+                    std::lock_guard<std::mutex> lock(g_authMutex);
+                    g_authState = "linked";
+                }
                 g_client->Connect();
+            } else {
+                std::lock_guard<std::mutex> lock(g_authMutex);
+                g_authState = "error";
+                g_authError = "UpdateToken gagal";
             }
         });
     return JNI_TRUE;
@@ -425,6 +505,7 @@ Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv* env, jclass, jst
 
 extern "C" JNIEXPORT void JNICALL
 Java_id_mypresence_app_DiscordNative_nativeDisconnectAuth(JNIEnv*, jclass) {
+    if (g_client) g_client->Disconnect();
     std::lock_guard<std::mutex> lock(g_authMutex);
     g_authState = "idle";
     g_authError.clear();
@@ -432,6 +513,7 @@ Java_id_mypresence_app_DiscordNative_nativeDisconnectAuth(JNIEnv*, jclass) {
     g_pendingVerifier.clear();
     g_lastAccessToken.clear();
     g_lastRefreshToken.clear();
+    g_lastExpiresIn = 0;
 }
 #endif // MY_PRESENCE_HAS_SDK
 
@@ -442,7 +524,7 @@ Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) { return J
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
-    return env->NewStringUTF("{\"state\":\"idle\"}");
+    return env->NewStringUTF("{\"state\":\"idle\",\"status\":\"Disconnected\"}");
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -450,8 +532,11 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) { retur
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_id_mypresence_app_DiscordNative_nativeTakeTokens(JNIEnv* env, jclass) {
-    return env->NewStringUTF("{\"accessToken\":\"\",\"refreshToken\":\"\"}");
+    return env->NewStringUTF("{\"accessToken\":\"\",\"refreshToken\":\"\",\"expiresIn\":0}");
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeRefreshToken(JNIEnv*, jclass, jstring) { return JNI_FALSE; }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv*, jclass, jstring) { return JNI_FALSE; }

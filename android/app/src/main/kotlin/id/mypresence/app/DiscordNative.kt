@@ -103,24 +103,29 @@ class DiscordNative {
         runCatching { nativeShutdown() }
     }
 
-    // --- OAuth2 PKCE opsional (hanya dengan Public Client di Portal) ---
+    // --- OAuth2 PKCE wajib (scope GetDefaultPresenceScopes di native) ---
 
     fun beginAuth(): Boolean =
         if (libraryLoaded) runCatching { nativeBeginAuth() }.getOrDefault(false) else false
 
-    /** JSON: {"state":"idle|waiting|code_ready|exchanging|linked|error","error":"..."} */
+    /** JSON: {"state":"idle|waiting|code_ready|exchanging|linked|error|needs_refresh","error":..,"status":..} */
     fun authStatus(): String =
-        if (libraryLoaded) runCatching { nativeAuthStatus() }.getOrDefault("""{"state":"idle"}""")
-        else """{"state":"idle"}"""
+        if (libraryLoaded) runCatching { nativeAuthStatus() }.getOrDefault("""{"state":"idle","status":"Disconnected"}""")
+        else """{"state":"idle","status":"Disconnected"}"""
 
     fun exchangeAuth(): Boolean =
         if (libraryLoaded) runCatching { nativeExchangeAuth() }.getOrDefault(false) else false
 
-    /** JSON {"accessToken":..,"refreshToken":..}; token diambil sekali lalu dibersihkan native. */
+    /** JSON {"accessToken":..,"refreshToken":..,"expiresIn":..}; token diambil sekali lalu dibersihkan native. */
     fun takeTokens(): String =
         if (libraryLoaded) runCatching { nativeTakeTokens() }.getOrDefault(
-            """{"accessToken":"","refreshToken":""}"""
-        ) else """{"accessToken":"","refreshToken":""}"""
+            """{"accessToken":"","refreshToken":"","expiresIn":0}"""
+        ) else """{"accessToken":"","refreshToken":"","expiresIn":0}"""
+
+    /** Client::RefreshToken — hasil baru diambil lewat takeTokens(). */
+    fun refreshToken(refreshToken: String): Boolean =
+        if (libraryLoaded) runCatching { nativeRefreshToken(refreshToken) }.getOrDefault(false)
+        else false
 
     /** Mengembalikan token tersimpan ke SDK + Connect(). Token tidak pernah dicetak/log. */
     fun restoreToken(accessToken: String): Boolean =
@@ -168,6 +173,7 @@ class DiscordNative {
     private external fun nativeAuthStatus(): String
     private external fun nativeExchangeAuth(): Boolean
     private external fun nativeTakeTokens(): String
+    private external fun nativeRefreshToken(refreshToken: String): Boolean
     private external fun nativeRestoreToken(accessToken: String): Boolean
     private external fun nativeDisconnectAuth()
 }

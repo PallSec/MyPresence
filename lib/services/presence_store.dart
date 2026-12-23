@@ -34,6 +34,7 @@ class PresenceStore extends ChangeNotifier {
   bool usageAccessGranted = false;
   bool batteryIgnored = false;
   bool discordInstalled = false;
+  bool isOnline = true;
   bool sdkAvailable = false;
   int discordAppId = 0;
   String serviceError = '';
@@ -136,6 +137,7 @@ class PresenceStore extends ChangeNotifier {
     sdkAvailable = info['sdkAvailable'] as bool? ?? false;
     discordAppId = (info['appId'] as num?)?.toInt() ?? 0;
     discordInstalled = info['discordInstalled'] as bool? ?? false;
+    isOnline = await _system.isOnline();
     usageAccessGranted = await _system.hasUsageAccess();
     batteryIgnored = await _system.isBatteryIgnored();
     final status = await _discord.getServiceStatus();
@@ -146,12 +148,14 @@ class PresenceStore extends ChangeNotifier {
     _hasToken = (await _secureStorage.read(key: 'discord_access_token')) != null;
   }
 
-  Future<void> startService() async {
-    await _discord.init();
+  Future<String?> startService() async {
+    final error = await ensureSession();
+    if (error != null) return error;
     await _discord.startService();
     await Future<void>.delayed(const Duration(milliseconds: 600));
     await refreshStatus();
     notifyListeners();
+    return null;
   }
 
   Future<void> stopService() async {
@@ -162,9 +166,12 @@ class PresenceStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> testPayload(PresencePayload payload) async {
-    await _discord.init();
-    return _discord.testPresence(payload);
+  /// Mengembalikan (ok, pesanError). Login wajib sebelum diterbitkan.
+  Future<({bool ok, String? error})> testPayload(PresencePayload payload) async {
+    final error = await ensureSession();
+    if (error != null) return (ok: false, error: error);
+    final ok = await _discord.testPresence(payload);
+    return (ok: ok, error: ok ? null : 'Gagal mengirim ke Discord. Periksa status koneksi di bawah.');
   }
 
   Future<void> clearPresence() async {
@@ -206,43 +213,131 @@ class PresenceStore extends ChangeNotifier {
     }
   }
 
-  // --- OAuth2 PKCE opsional ---
+  // --- OAuth2 PKCE (wajib sebelum presence diterbitkan) ---
+  // Scope: Client::GetDefaultPresenceScopes() di native.
+  // Token hanya disimpan di flutter_secure_storage (Keystore) dan
+  // tidak pernah dicetak/log. Tidak ada token akun/client secret.
 
   Future<bool> beginAuth() => _discord.beginAuth();
 
   Future<Map<String, dynamic>> authStatusJson() => _discord.authStatusJson();
 
+  Future<void> _storeTokens(Map<String, dynamic> tokens) async {
+    final access = tokens['accessToken'] as String? ?? '';
+    final refresh = tokens['refreshToken'] as String? ?? '';
+    final expiresIn = (tokens['expiresIn'] as num?)?.toInt() ?? 0;
+    if (access.isEmpty) return;
+    await _secureStorage.write(key: 'discord_access_token', value: access);
+    if (refresh.isNotEmpty) {
+      // Refresh token berputar: SELALU timpa nilai lama.
+      await _secureStorage.write(key: 'discord_refresh_token', value: refresh);
+    }
+    if (expiresIn > 0) {
+      final expiry = DateTime.now().add(Duration(seconds: expiresIn));
+      await _secureStorage.write(
+        key: 'discord_token_expires_at',
+        value: expiry.toIso8601String(),
+      );
+    }
+  }
+
   /// Setelah status menjadi "linked", ambil token sekali lalu simpan aman.
   Future<String?> completeAuthAndStoreTokens() async {
     final status = await _discord.authStatusJson();
-    if (status['state'] != 'linked') return 'Status login: ${status['state'] ?? 'tidak diketahui'}';
-    final tokens = await _discord.takeTokens();
-    final access = tokens['accessToken'] as String? ?? '';
-    final refresh = tokens['refreshToken'] as String? ?? '';
-    if (access.isEmpty) return 'Token tidak diterima dari SDK.';
-    await _secureStorage.write(key: 'discord_access_token', value: access);
-    if (refresh.isNotEmpty) {
-      await _secureStorage.write(key: 'discord_refresh_token', value: refresh);
+    if (status['state'] != 'linked') {
+      return 'Status login: ${status['state'] ?? 'tidak diketahui'}';
     }
-    await _discord.restoreToken(access);
+    final tokens = await _discord.takeTokens();
+    if ((tokens['accessToken'] as String? ?? '').isEmpty) {
+      return 'Token tidak diterima dari SDK.';
+    }
+    await _storeTokens(tokens);
+    await _discord.restoreToken(tokens['accessToken'] as String);
     _hasToken = true;
     notifyListeners();
     return null;
   }
 
+  bool _accessTokenExpired() {
+    // Dipakai dari ensureSession; baca nilai sinkron dari cache _expiry.
+    final expiry = _cachedExpiry;
+    if (expiry == null) return true;
+    return DateTime.now().isAfter(expiry.subtract(const Duration(minutes: 2)));
+  }
+
+  DateTime? _cachedExpiry;
+
+  /// Pastikan sesi aktif: pulihkan token yang masih berlaku, atau
+  /// perbarui lewat Client::RefreshToken bila kedaluwarsa / native
+  /// melaporkan needs_refresh. Mengembalikan error untuk ditampilkan.
+  Future<String?> ensureSession() async {
+    if (!sdkAvailable) return 'SDK Discord tidak ada di build ini (preview).';
+    if (discordAppId <= 0) return 'Application ID belum terisi di build ini.';
+    if (!isOnline) return 'Tidak ada internet. Periksa koneksi lalu coba lagi.';
+    if (!discordInstalled) {
+      return 'Aplikasi Discord belum terpasang. Pasang dan masuk dulu di Discord.';
+    }
+    final access = await _secureStorage.read(key: 'discord_access_token');
+    final refresh = await _secureStorage.read(key: 'discord_refresh_token');
+    final expiryRaw =
+        await _secureStorage.read(key: 'discord_token_expires_at');
+    _cachedExpiry = DateTime.tryParse(expiryRaw ?? '');
+    if (access == null || access.isEmpty) {
+      _hasToken = false;
+      return 'Belum login. Hubungkan akun Discord di tab Akun dulu.';
+    }
+    _hasToken = true;
+    await _discord.init();
+    final status = await _discord.authStatusJson();
+    final needsRefresh =
+        _accessTokenExpired() || status['state'] == 'needs_refresh';
+    if (needsRefresh) {
+      if (refresh == null || refresh.isEmpty) {
+        return 'Sesi kedaluwarsa. Masuk lagi di tab Akun.';
+      }
+      final dispatched = await _discord.refreshToken(refresh);
+      if (!dispatched) return 'Tidak bisa memperbarui sesi. Coba masuk lagi.';
+      // native menyiapkan token baru; tunggu status linked maksimal 10 dtk.
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final next = await _discord.authStatusJson();
+        if (next['state'] == 'linked') {
+          final tokens = await _discord.takeTokens();
+          if ((tokens['accessToken'] as String? ?? '').isEmpty) {
+            return 'Pembaruan sesi gagal. Masuk lagi di tab Akun.';
+          }
+          await _storeTokens(tokens);
+          await _discord.restoreToken(tokens['accessToken'] as String);
+          return null;
+        }
+        if (next['state'] == 'error') {
+          // Refresh token tidak lagi berlaku (dicabut/kedaluwarsa):
+          // hapus token lokal agar pengguna masuk ulang dengan jelas.
+          await logout();
+          return 'Sesi sudah tidak berlaku. Masuk lagi di tab Akun.';
+        }
+      }
+      return 'Pembaruan sesi belum selesai. Coba lagi sebentar lagi.';
+    }
+    await _discord.restoreToken(access);
+    return null;
+  }
+
   Future<void> restoreSavedToken() async {
-    final token = await _secureStorage.read(key: 'discord_access_token');
-    if (token != null && token.isNotEmpty) {
+    final access = await _secureStorage.read(key: 'discord_access_token');
+    if (access != null && access.isNotEmpty) {
       _hasToken = true;
-      await _discord.init();
-      await _discord.restoreToken(token);
+      await ensureSession();
     }
   }
 
   Future<void> logout() async {
     await _secureStorage.delete(key: 'discord_access_token');
     await _secureStorage.delete(key: 'discord_refresh_token');
+    await _secureStorage.delete(key: 'discord_token_expires_at');
+    _cachedExpiry = null;
     await _discord.disconnectAuth();
+    await _discord.clearPresence();
     _hasToken = false;
     notifyListeners();
   }
