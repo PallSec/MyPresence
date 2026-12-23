@@ -12,6 +12,10 @@
 #   LOG_FILE  file logcat penuh (default: emulator-logcat.txt)
 set -euo pipefail
 
+# Setiap step Actions adalah shell baru: PATH tidak diwariskan dari
+# step sebelumnya, jadi platform-tools dimasukkan di sini.
+export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:$PATH"
+
 PKG="id.mypresence.app"
 MAIN="${PKG}/.MainActivity"
 OUT_DIR="${OUT_DIR:-screenshots}"
