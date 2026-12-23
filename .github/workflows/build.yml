@@ -46,8 +46,9 @@ on:
       - '.github/workflows/build.yml'
 
 permissions:
-  contents: read
-  # Sementara, untuk mengirim ekor log build ke issue #2 saat gagal.
+  # contents: write diperlukan job emulator untuk push screenshot
+  # ke branch ci-screenshots.
+  contents: write
   issues: write
 
 jobs:
@@ -271,10 +272,12 @@ jobs:
         # tetap terlihat di langkah berikutnya.
         run: flutter analyze || true
 
-      - name: Unit & widget test (non-fatal, sementara)
-        # Dicatat ke test.log; build tidak dibatalkan agar hasil
-        # build APK tetap terlihat. Akan fatal setelah semua lolos.
-        run: flutter test 2>&1 | tee test.log || true
+      - name: Unit & widget test
+        # FATAL: semua 15 test harus lolos (terbukti run 49).
+        # Output dicatat ke test.log dan selalu dikirim ke issue #2.
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee test.log
 
       - name: Kirim hasil test ke issue #2 (diagnostik sementara)
         if: always()
@@ -440,3 +443,126 @@ jobs:
           fi
           echo "Unduh APK dari artifact 'mypresence-apk' di halaman run ini."
           rm -f android/mypresence-release.jks android/key.properties dist.apk
+
+  # Smoke test di emulator x86_64: instal APK, buka semua tab, tekan
+  # "Hubungkan", kumpulkan logcat + screenshot. Gagal bila crash atau
+  # Flutter exception. Logcat diposting ke issue #2, screenshot ke
+  # branch ci-screenshots.
+  emulator:
+    needs: build
+    if: ${{ needs.build.result == 'success' && (github.event.inputs.mode != 'preview') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unduh APK dari job build
+        uses: actions/download-artifact@v4
+        with:
+          name: mypresence-apk-${{ github.event.inputs.mode || 'full' }}
+          path: apk
+
+      - name: Jalankan smoke test di emulator x86_64
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot
+          script: bash scripts/emulator_smoke.sh
+
+      - name: Unggah logcat emulator
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-logcat
+          path: |
+            emulator-logcat.txt
+            emulator-logcat-filtered.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Unggah screenshot emulator
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Kirim logcat emulator ke issue #2
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f emulator-logcat-filtered.txt ]; then
+            echo "Logcat tidak ada; lewati."
+            exit 0
+          fi
+          {
+            echo "### Logcat emulator: run ${{ github.run_number }} (x86_64, API 34)"
+            echo ""
+            echo '```'
+            head -n 300 emulator-logcat-filtered.txt
+            echo '```'
+            if grep -qE 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt 2>/dev/null; then
+              echo ""
+              echo "### Temuan crash / Flutter exception"
+              echo '```'
+              grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt | head -20
+              echo '```'
+            fi
+          } > emulator-comment.md
+          if [ "$(wc -c < emulator-comment.md)" -gt 60000 ]; then
+            head -c 60000 emulator-comment.md > emulator-comment.trim && mv emulator-comment.trim emulator-comment.md
+            echo "...(dipangkas di 60 KB)..." >> emulator-comment.md
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("emulator-comment.md", encoding="utf-8").read()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/PallSec/MyPresence/issues/2/comments",
+              data=json.dumps({"body": body}).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("HTTP", resp.status)
+          PY
+
+      - name: Push screenshot ke branch ci-screenshots
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -d screenshots ] || [ -z "$(ls -A screenshots 2>/dev/null)" ]; then
+            echo "Tidak ada screenshot; lewati."
+            exit 0
+          fi
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --depth 1 --branch ci-screenshots "$REPO_URL" /tmp/ci-screenshots; then
+            echo "Branch ci-screenshots belum ada; buat branch orphan."
+            git clone --depth 1 "$REPO_URL" /tmp/ci-screenshots
+            cd /tmp/ci-screenshots
+            git checkout --orphan ci-screenshots
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cd /tmp/ci-screenshots
+          mkdir -p screenshots
+          cp -r "$GITHUB_WORKSPACE/screenshots/." screenshots/
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan screenshot."
+            exit 0
+          fi
+          git -c user.name="MyPresence CI" -c user.email="ci@mypresence.local" \
+            commit -m "Screenshot emulator run ${{ github.run_number }} (${GITHUB_SHA::7})"
+          git push origin ci-screenshots
