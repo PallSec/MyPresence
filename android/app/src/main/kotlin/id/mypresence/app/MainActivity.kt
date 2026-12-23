@@ -2,7 +2,6 @@ package id.mypresence.app
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,9 +15,6 @@ import android.os.Process
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.registerForActivityResult
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -45,37 +41,48 @@ class MainActivity : FlutterActivity() {
     private val native = DiscordNative()
 
     private var pendingExportContent: String? = null
-
-    private val exportLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val uri = result.data?.data
-            val content = pendingExportContent
-            pendingExportContent = null
-            if (result.resultCode == Activity.RESULT_OK && uri != null && content != null) {
-                runCatching {
-                    contentResolver.openOutputStream(uri, "w")?.use { it.write(content.toByteArray()) }
-                }
-            }
-            // Hasil picker tidak dikembalikan via channel (fire-and-forget);
-            // UI mengonfirmasi lewat dialog setelah menekan tombol ekspor.
-        }
-
-    private val importLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val uri = result.data?.data
-            val text = if (result.resultCode == Activity.RESULT_OK && uri != null) {
-                runCatching {
-                    contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                }.getOrNull()
-            } else {
-                null
-            }
-            // Dikirim sebagai EventChannel-like via result stored + poll.
-            lastImportResult = text
-            lastImportDone = true
-        }
     private var lastImportResult: String? = null
     private var lastImportDone = false
+
+    private companion object {
+        const val REQ_EXPORT = 4102
+        const val REQ_IMPORT = 4103
+        const val TAG = "MyPresence/Main"
+    }
+
+    // Ekspor/impor memakai startActivityForResult klasik: tidak butuh
+    // dependensi activity-ktx (registerForActivityResult) yang tidak
+    // ada di classpath build ini.
+    @Deprecated("Digunakan untuk picker dokumen ekspor/impor")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_EXPORT -> {
+                val uri = data?.data
+                val content = pendingExportContent
+                pendingExportContent = null
+                if (resultCode == Activity.RESULT_OK && uri != null && content != null) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri, "w")
+                            ?.use { it.write(content.toByteArray()) }
+                    }
+                }
+                // Fire-and-forget; UI mengonfirmasi lewat dialog.
+            }
+            REQ_IMPORT -> {
+                val uri = data?.data
+                lastImportResult = if (resultCode == Activity.RESULT_OK && uri != null) {
+                    runCatching {
+                        contentResolver.openInputStream(uri)
+                            ?.use { it.bufferedReader().readText() }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                lastImportDone = true
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -233,7 +240,7 @@ class MainActivity : FlutterActivity() {
                         type = "application/json"
                         putExtra(Intent.EXTRA_TITLE, "mypresence-settings.json")
                     }
-                    exportLauncher.launch(intent)
+                    startActivityForResult(intent, REQ_EXPORT)
                     result.success(true)
                 }
                 "importJson" -> {
@@ -244,7 +251,7 @@ class MainActivity : FlutterActivity() {
                         type = "application/json"
                         addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
-                    importLauncher.launch(intent)
+                    startActivityForResult(intent, REQ_IMPORT)
                     result.success(true)
                 }
                 "takeImportResult" -> {
@@ -399,8 +406,4 @@ class MainActivity : FlutterActivity() {
 
     private val powerManager: android.os.PowerManager
         get() = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-
-    companion object {
-        private const val TAG = "MyPresence/Main"
-    }
 }
