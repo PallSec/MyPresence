@@ -85,6 +85,9 @@ void main() {
     await pumpApp(tester, loggedIn: false);
     // 'Beranda' muncul 2x: header layar + label nav bar.
     expect(find.text('Beranda'), findsWidgets);
+    // Kartu Uji di bawah lipatan ListView (lazy build): scroll dulu.
+    await tester.ensureVisible(find.text('Uji: Playing Test'));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Uji: Playing Test'), findsOneWidget);
     // Kartu peringatan login muncul setelah refreshStatus membaca
     // secure storage (kosong).
@@ -117,6 +120,8 @@ void main() {
   testWidgets('Beranda & Akun saat sudah login', (tester) async {
     await pumpApp(tester, loggedIn: true);
     expect(find.text('Beranda'), findsWidgets);
+    await tester.ensureVisible(find.text('Uji: Playing Test'));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Uji: Playing Test'), findsOneWidget);
 
     await goToTab(tester, 'Akun');
