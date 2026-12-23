@@ -54,6 +54,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // AGP 9 menonaktifkan BuildConfig secara default; diperlukan
+    // untuk BuildConfig.DISCORD_APP_ID.
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "id.mypresence.app"
         minSdk = flutter.minSdkVersion // 24 = Android 7.0
