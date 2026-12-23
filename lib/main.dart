@@ -7,6 +7,7 @@ import 'screens/permissions_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/presence_store.dart';
 import 'theme.dart';
+import 'widgets/glass.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -39,6 +40,7 @@ class _Root extends StatefulWidget {
 class _RootState extends State<_Root> {
   final PresenceStore _store = PresenceStore();
   int _index = 0;
+  bool _navShrunk = false;
 
   @override
   void initState() {
@@ -50,6 +52,34 @@ class _RootState extends State<_Root> {
     });
   }
 
+  double _lastPixels = 0;
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollUpdateNotification &&
+        notification.metrics.axis == Axis.vertical) {
+      final pixels = notification.metrics.pixels;
+      if (pixels > _lastPixels + 2 && pixels > 140 && !_navShrunk) {
+        setState(() => _navShrunk = true);
+      } else if (pixels < _lastPixels - 2 && pixels < 60 && _navShrunk) {
+        setState(() => _navShrunk = false);
+      }
+      _lastPixels = pixels;
+    }
+    return false;
+  }
+
+  Future<void> _onDestinationSelected(int i) async {
+    setState(() {
+      _index = i;
+      _navShrunk = false;
+    });
+    // Segarkan status saat pindah ke halaman yang bergantung padanya.
+    if (i == 3 || i == 4) {
+      await _store.refreshStatus();
+      if (mounted) setState(() {});
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -59,54 +89,74 @@ class _RootState extends State<_Root> {
       PermissionsScreen(store: _store),
       AccountScreen(store: _store),
     ];
-    return Scaffold(
-      body: SafeArea(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 150),
-          child: KeyedSubtree(
-            key: ValueKey(_index),
-            child: pages[_index],
+    return ListenableBuilder(
+      listenable: _store,
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: DiscordTheme.glassBase,
+          body: Stack(
+            children: [
+              AnimatedGradientBackground(reduced: _store.reduceEffects),
+              SafeArea(
+                child: Padding(
+                  // Ruang untuk nav bar kapsul melayang di bawah.
+                  padding: const EdgeInsets.only(bottom: 88),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onScrollNotification,
+                    child: AnimatedSwitcher(
+                      duration: _store.reduceEffects
+                          ? Duration.zero
+                          : const Duration(milliseconds: 280),
+                      transitionBuilder: (child, animation) {
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.06),
+                              end: Offset.zero,
+                            ).animate(CurvedAnimation(
+                              parent: animation,
+                              curve: Curves.easeOutCubic,
+                            )),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: KeyedSubtree(
+                        key: ValueKey(_index),
+                        child: pages[_index],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 14,
+                child: GlassNavBar(
+                  destinations: const [
+                    GlassNavDestination(
+                        icon: Icons.home_outlined, label: 'Beranda'),
+                    GlassNavDestination(
+                        icon: Icons.apps_outlined, label: 'Aplikasi'),
+                    GlassNavDestination(
+                        icon: Icons.settings_outlined, label: 'Pengaturan'),
+                    GlassNavDestination(
+                        icon: Icons.vpn_key_outlined, label: 'Izin'),
+                    GlassNavDestination(
+                        icon: Icons.account_circle_outlined, label: 'Akun'),
+                  ],
+                  selectedIndex: _index,
+                  onDestinationSelected: _onDestinationSelected,
+                  shrunk: _navShrunk,
+                  reduced: _store.reduceEffects,
+                ),
+              ),
+            ],
           ),
-        ),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) async {
-          setState(() => _index = i);
-          // Segarkan status saat pindah ke halaman yang bergantung padanya.
-          if (i == 3 || i == 4) {
-            await _store.refreshStatus();
-            if (mounted) setState(() {});
-          }
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Beranda',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.apps_outlined),
-            selectedIcon: Icon(Icons.apps),
-            label: 'Aplikasi',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Pengaturan',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.vpn_key_outlined),
-            selectedIcon: Icon(Icons.vpn_key),
-            label: 'Izin',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.account_circle_outlined),
-            selectedIcon: Icon(Icons.account_circle),
-            label: 'Akun',
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

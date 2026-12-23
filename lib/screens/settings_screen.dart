@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/presence_store.dart';
 import '../theme.dart';
+import '../widgets/glass.dart';
 
 /// Pengaturan: gambar default global, ekspor/impor JSON, info SDK.
 class SettingsScreen extends StatefulWidget {
@@ -121,6 +122,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        GlassCard(
+          reduced: store.reduceEffects,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Tampilan',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Efek kaca (blur, shader, animasi latar) membuat HP lebih '
+                'bekerja. Aktifkan untuk HP yang lemot atau hemat baterai.',
+                style: TextStyle(color: DiscordTheme.textMuted),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text('Kurangi efek'),
+                  ),
+                  GlassSwitch(
+                    value: store.reduceEffects,
+                    onChanged: store.setReduceEffects,
+                    reduced: false,
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 16),

@@ -14,6 +14,9 @@ dependencies:
   # Hanya untuk token OAuth2 PKCE opsional (Keystore-backed).
   # Presence tanpa login tidak pernah menyentuh package ini.
   flutter_secure_storage: ^9.2.4
+  # Font gratis Inter (mirip sans humanis modern, bukan aset Apple).
+  # Diunduh saat runtime dan di-cache; gagal unduh -> fallback sistem.
+  google_fonts: ^6.0.0
 
 dev_dependencies:
   flutter_test:
@@ -22,3 +25,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Shader kaca (lensa/pantulan) untuk komponen GlassCard.
+  shaders:
+    - shaders/glass.frag

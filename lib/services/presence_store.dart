@@ -37,6 +37,7 @@ class PresenceStore extends ChangeNotifier {
   bool isOnline = true;
   bool sdkAvailable = false;
   int discordAppId = 0;
+  bool reduceEffects = false;
   String serviceError = '';
   String foregroundPackage = '';
   String lastPublishedPackage = '';
@@ -46,6 +47,7 @@ class PresenceStore extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs ??= await SharedPreferences.getInstance();
+    reduceEffects = _prefs!.getBool('mypresence_reduce_effects') ?? false;
     final raw = _prefs!.getString(_keyConfig);
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -129,6 +131,13 @@ class PresenceStore extends ChangeNotifier {
     configs = {};
     global = const GlobalSettings();
     await _persist();
+    notifyListeners();
+  }
+
+  Future<void> setReduceEffects(bool value) async {
+    reduceEffects = value;
+    _prefs ??= await SharedPreferences.getInstance();
+    await _prefs!.setBool('mypresence_reduce_effects', value);
     notifyListeners();
   }
 
