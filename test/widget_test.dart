@@ -1,18 +1,129 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mypresence/main.dart';
 import 'package:mypresence/models/app_config.dart';
 import 'package:mypresence/widgets/presence_preview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Pasang mock MethodChannel untuk native (discord/system) dan
+/// flutter_secure_storage. [loggedIn] menentukan apakah secure storage
+/// mengembalikan access token tersimpan.
+void installMocks({required bool loggedIn}) {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(const MethodChannel('id.mypresence.app/discord'),
+      (call) async {
+    switch (call.method) {
+      case 'getInfo':
+        return <String, Object?>{
+          'sdkAvailable': false,
+          'appId': 0,
+          'discordInstalled': false,
+          'engineActivitySet': false,
+          'initialized': false,
+        };
+      case 'getServiceStatus':
+        return <String, Object?>{
+          'running': false,
+          'foregroundPackage': '',
+          'lastPublishedPackage': '',
+          'lastError': '',
+        };
+      case 'authStatus':
+        return '{"state":"idle","status":"Disconnected"}';
+      case 'takeTokens':
+        return '{"accessToken":"","refreshToken":"","expiresIn":0}';
+      default:
+        return null;
+    }
+  });
+  messenger.setMockMethodCallHandler(const MethodChannel('id.mypresence.app/system'),
+      (call) async {
+    switch (call.method) {
+      case 'isOnline':
+        return true;
+      default:
+        return null;
+    }
+  });
+  messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (call) async {
+    if (call.method == 'read') {
+      final key = (call.arguments as Map?)?['key'] as String?;
+      if (loggedIn && key == 'discord_access_token') {
+        return 'fake-access-token';
+      }
+      return null;
+    }
+    if (call.method == 'containsKey') return false;
+    return null;
+  });
+}
+
+Future<void> pumpApp(WidgetTester tester, {required bool loggedIn}) async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
+  installMocks(loggedIn: loggedIn);
+  await tester.pumpWidget(const MyPresenceApp());
+  // Biarkan load()/refreshStatus() selesai (tanpa pumpAndSettle:
+  // Home punya Timer.periodic).
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> goToTab(WidgetTester tester, String label) async {
+  await tester.tap(find.text(label));
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
 void main() {
-  testWidgets('Beranda menampilkan tombol uji Tahap 1', (tester) async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MyPresenceApp());
-    await tester.pump();
-    expect(find.text('MyPresence'), findsWidgets);
+  testWidgets('Beranda (belum login) menampilkan tombol uji Tahap 1',
+      (tester) async {
+    await pumpApp(tester, loggedIn: false);
+    expect(find.text('Beranda'), findsOneWidget);
     expect(find.text('Uji: Playing Test'), findsOneWidget);
+    // Kartu peringatan login muncul setelah refreshStatus membaca
+    // secure storage (kosong).
+    expect(find.textContaining('Belum login'), findsWidgets);
+  });
+
+  testWidgets('Semua tab ter-render saat belum login', (tester) async {
+    await pumpApp(tester, loggedIn: false);
+
+    await goToTab(tester, 'Aplikasi');
+    expect(find.text('Cari aplikasi…'), findsOneWidget);
+
+    await goToTab(tester, 'Pengaturan');
+    expect(find.text('Pengaturan'), findsOneWidget);
+    expect(find.text('Kurangi efek'), findsOneWidget);
+
+    await goToTab(tester, 'Izin');
+    expect(find.text('1. Akses penggunaan'), findsOneWidget);
+
+    await goToTab(tester, 'Akun');
+    expect(find.text('Akun Discord'), findsOneWidget);
+    expect(find.text('Status: belum terhubung.'), findsOneWidget);
+    expect(find.text('Salin log'), findsOneWidget);
+
+    await goToTab(tester, 'Beranda');
+    expect(find.text('Beranda'), findsOneWidget);
+  });
+
+  testWidgets('Beranda & Akun saat sudah login', (tester) async {
+    await pumpApp(tester, loggedIn: true);
+    expect(find.text('Beranda'), findsOneWidget);
+    expect(find.text('Uji: Playing Test'), findsOneWidget);
+
+    await goToTab(tester, 'Akun');
+    expect(find.text('Status: terhubung (token tersimpan aman di perangkat).'),
+        findsOneWidget);
+    expect(find.text('Salin log'), findsOneWidget);
+
+    await goToTab(tester, 'Beranda');
+    expect(find.text('Beranda'), findsOneWidget);
   });
 
   testWidgets('PresencePreview menampilkan tipe dan teks', (tester) async {
