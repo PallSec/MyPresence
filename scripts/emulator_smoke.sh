@@ -21,7 +21,9 @@ MAIN="${PKG}/.MainActivity"
 OUT_DIR="${OUT_DIR:-screenshots}"
 LOG_FILE="${LOG_FILE:-emulator-logcat.txt}"
 
-APK_PATH="${APK_PATH:-$(ls dist/*.apk apk/*.apk 2>/dev/null | head -1)}"
+# '|| true': ls mengembalikan 2 bila salah satu pola tak cocok; tanpa
+# ini set -e + pipefail membunuh skrip sebelum pemeriksaan APK.
+APK_PATH="${APK_PATH:-$(ls dist/*.apk apk/*.apk 2>/dev/null | head -1 || true)}"
 if [ -z "${APK_PATH:-}" ] || [ ! -f "$APK_PATH" ]; then
   echo "::error::APK tidak ditemukan (APK_PATH='${APK_PATH:-<kosong>}', dist/ kosong?)"
   exit 1
