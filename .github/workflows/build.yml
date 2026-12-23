@@ -498,6 +498,10 @@ jobs:
       - name: Buat AVD dan jalankan emulator
         run: |
           set -euo pipefail
+          set -x
+          # Rekam seluruh output ke file agar dapat diposting ke issue #2
+          # (log step tidak dapat diunduh dari sandbox pengembang).
+          exec > >(tee -a emulator-step.log) 2>&1
           export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           avdmanager create avd -n mypresence \
@@ -565,8 +569,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ] && [ ! -f avd-create.log ]; then
-            echo "Logcat, log boot, dan log AVD tidak ada; lewati."
+          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ] && [ ! -f avd-create.log ] && [ ! -f emulator-step.log ]; then
+            echo "Semua log emulator tidak ada; lewati."
             exit 0
           fi
           touch emulator-logcat-filtered.txt
@@ -595,6 +599,13 @@ jobs:
               echo "### Log pembuatan AVD"
               echo '```'
               tail -n 40 avd-create.log
+              echo '```'
+            fi
+            if [ -f emulator-step.log ]; then
+              echo ""
+              echo "### Ekor emulator-step.log"
+              echo '```'
+              tail -n 60 emulator-step.log
               echo '```'
             fi
           } > emulator-comment.md
