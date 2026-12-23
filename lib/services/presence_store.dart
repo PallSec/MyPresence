@@ -38,6 +38,7 @@ class PresenceStore extends ChangeNotifier {
   bool sdkAvailable = false;
   int discordAppId = 0;
   bool reduceEffects = false;
+  bool engineActivitySet = false;
   String serviceError = '';
   String foregroundPackage = '';
   String lastPublishedPackage = '';
@@ -127,6 +128,8 @@ class PresenceStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String> getLogs() => _system.getLogs();
+
   Future<void> clearAll() async {
     configs = {};
     global = const GlobalSettings();
@@ -145,6 +148,7 @@ class PresenceStore extends ChangeNotifier {
     final info = await _discord.getInfo();
     sdkAvailable = info['sdkAvailable'] as bool? ?? false;
     discordAppId = (info['appId'] as num?)?.toInt() ?? 0;
+    engineActivitySet = info['engineActivitySet'] as bool? ?? false;
     discordInstalled = info['discordInstalled'] as bool? ?? false;
     isOnline = await _system.isOnline();
     usageAccessGranted = await _system.hasUsageAccess();
@@ -227,7 +231,51 @@ class PresenceStore extends ChangeNotifier {
   // Token hanya disimpan di flutter_secure_storage (Keystore) dan
   // tidak pernah dicetak/log. Tidak ada token akun/client secret.
 
-  Future<bool> beginAuth() => _discord.beginAuth();
+  /// Memulai login OAuth2 PKCE. Mengembalikan penyebab spesifik bila
+  /// gagal (SDK tidak ada / Application ID kosong / nativeInit gagal /
+  /// Authorize tidak dimulai), bukan pesan generik.
+  Future<({bool ok, String? error})> beginAuth() async {
+    if (!sdkAvailable) {
+      return (
+        ok: false,
+        error:
+            'SDK Discord tidak terpasang di build ini (preview). Jalankan workflow mode full.'
+      );
+    }
+    if (discordAppId <= 0) {
+      return (
+        ok: false,
+        error: 'Application ID belum terisi di build ini (Secret DISCORD_APP_ID kosong).'
+      );
+    }
+    if (!engineActivitySet) {
+      return (
+        ok: false,
+        error:
+            'setEngineActivity gagal — SDK belum terinisialisasi dengan benar. Cek logcat (MyPresence/Main).'
+      );
+    }
+    final initOk = await _discord.init();
+    if (!initOk) {
+      return (
+        ok: false,
+        error:
+            'nativeInit gagal — library native tidak dimuat atau Application ID ditolak. Cek logcat (MyPresence/Discord).'
+      );
+    }
+    final started = await _discord.beginAuth();
+    if (!started) {
+      final status = await _discord.authStatusJson();
+      final nativeError = (status['error'] as String? ?? '').trim();
+      return (
+        ok: false,
+        error: nativeError.isNotEmpty
+            ? 'Authorize tidak dimulai: $nativeError'
+            : 'Authorize tidak dimulai (status SDK: ${status['status'] ?? 'tidak diketahui'}).'
+      );
+    }
+    return (ok: true, error: null);
+  }
 
   Future<bool> exchangeAuth() => _discord.exchangeAuth();
 

@@ -298,6 +298,17 @@ class SystemChannel {
     }
   }
 
+  /// Logcat proses aplikasi ini (untuk tombol "Salin log" di Akun).
+  Future<String> getLogs() async {
+    try {
+      return await _channel.invokeMethod<String>('getLogs') ?? '';
+    } on PlatformException {
+      return '';
+    } on MissingPluginException {
+      return '';
+    }
+  }
+
   Future<void> saveConfig(String json) async {
     try {
       await _channel.invokeMethod<void>('saveConfig', {'json': json});

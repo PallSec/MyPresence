@@ -199,7 +199,7 @@ class _GlassShaderLayerState extends State<_GlassShaderLayer> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
-        if (size.width <= 0 || size.height <= 0) {
+        if (!size.isFinite || size.width <= 0 || size.height <= 0) {
           return const SizedBox.shrink();
         }
         final shader = program.fragmentShader();
@@ -303,9 +303,15 @@ class GlassCard extends StatelessWidget {
             ),
             child: Stack(
               children: [
-                if (!reduced)
-                  _GlassShaderLayer(radius: radius, tint: tint),
                 Padding(padding: padding, child: child),
+                // Positioned.fill memberi batas ketat & hingga: tanpa ini,
+                // LayoutBuilder di dalam Stack dalam ListView mendapat
+                // ketinggian tak hingga dan CustomPaint melempar
+                // "infinite size during layout" (Beranda kosong).
+                if (!reduced)
+                  Positioned.fill(
+                    child: _GlassShaderLayer(radius: radius, tint: tint),
+                  ),
               ],
             ),
           ),

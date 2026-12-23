@@ -109,6 +109,8 @@ class MainActivity : FlutterActivity() {
                         "sdkAvailable" to native.sdkAvailable,
                         "appId" to BuildConfig.DISCORD_APP_ID,
                         "discordInstalled" to DiscordNative.isDiscordInstalled(packageManager),
+                        "engineActivitySet" to engineActivitySet,
+                        "initialized" to native.isInitialized,
                     )
                 )
                 "init" -> result.success(native.init(BuildConfig.DISCORD_APP_ID))
@@ -263,6 +265,7 @@ class MainActivity : FlutterActivity() {
                     )
                 }
                 "isOnline" -> result.success(isOnline())
+                "getLogs" -> result.success(recentLogs())
                 "isDiscordInstalled" -> result.success(DiscordNative.isDiscordInstalled(packageManager))
                 "openDiscord" -> {
                     runCatching {
@@ -277,14 +280,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var engineActivitySet = false
+
     private fun initEngineActivityByReflection() {
         runCatching {
             val cls = Class.forName("com.discord.socialsdk.DiscordSocialSdkInit")
             val method = cls.getMethod("setEngineActivity", Activity::class.java)
             method.invoke(null, this)
+            engineActivitySet = true
             Log.i(TAG, "DiscordSocialSdkInit.setEngineActivity dipanggil")
         }.onFailure {
-            Log.d(TAG, "setEngineActivity dilewati (SDK tidak ada di build ini): ${it.message}")
+            engineActivitySet = false
+            Log.w(TAG, "setEngineActivity GAGAL (SDK tidak ada di build ini?): ${it.message}")
         }
     }
 
@@ -363,6 +370,22 @@ class MainActivity : FlutterActivity() {
         } catch (ex: Exception) {
             null
         }
+    }
+
+    /**
+     * Logcat proses ini saja (maks 300 baris, dipangkas 32 KB) untuk
+     * tombol "Salin log" di layar Akun. Tidak pernah berisi token:
+     * log native hanya mencatat keberhasilan/gagal operasi.
+     */
+    private fun recentLogs(): String = try {
+        val process = ProcessBuilder(
+            "logcat", "-d", "--pid=${Process.myPid()}", "-t", "300",
+        ).redirectErrorStream(true).start()
+        val text = process.inputStream.bufferedReader().readText()
+        process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+        if (text.length > 32768) text.takeLast(32768) else text
+    } catch (e: Exception) {
+        "Gagal membaca logcat: ${e.message}"
     }
 
     private fun isOnline(): Boolean = runCatching {

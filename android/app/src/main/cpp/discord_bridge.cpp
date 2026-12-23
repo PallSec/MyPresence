@@ -33,6 +33,11 @@
 // Build tanpa SDK: semua fungsi native mengembalikan "tidak tersedia".
 
 #include <jni.h>
+#include <android/log.h>
+
+#define MP_LOG_TAG "MyPresence/Discord"
+#define MP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, MP_LOG_TAG, __VA_ARGS__)
+#define MP_LOGW(...) __android_log_print(ANDROID_LOG_WARN, MP_LOG_TAG, __VA_ARGS__)
 
 #include <atomic>
 #include <chrono>
@@ -217,6 +222,7 @@ bool initClient(uint64_t appId) {
     }
     g_appId = appId;
     g_client->SetApplicationId(appId);
+    MP_LOGI("initClient: Client dibuat, SetApplicationId(%llu)", static_cast<unsigned long long>(appId));
     startPump();
     return true;
 }
@@ -404,6 +410,7 @@ Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) {
     args.SetClientId(g_appId);
     args.SetScopes(discordpp::Client::GetDefaultPresenceScopes());
     args.SetCodeChallenge(verifier.Challenge());
+    MP_LOGI("Authorize dipanggil (appId=%llu)", static_cast<unsigned long long>(g_appId));
     g_client->Authorize(args, [](discordpp::ClientResult result, std::string code,
                                  std::string redirectUri) {
         std::lock_guard<std::mutex> lock(g_authMutex);
@@ -411,9 +418,11 @@ Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) {
             g_pendingCode = code;
             g_pendingRedirectUri = redirectUri;
             g_authState = "code_ready";
+            MP_LOGI("Authorize sukses, code diterima (redirectUri=%s)", redirectUri.c_str());
         } else {
             g_authState = "error";
             g_authError = describeError("Authorize", result);
+            MP_LOGW("Authorize gagal: %s", g_authError.c_str());
         }
     });
     return JNI_TRUE;
@@ -454,8 +463,10 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
             if (!result.Successful()) {
                 g_authState = "error";
                 g_authError = describeError("GetToken", result);
+                MP_LOGW("GetToken gagal: %s", g_authError.c_str());
                 return;
             }
+            MP_LOGI("GetToken sukses (expiresIn=%d)", expiresIn);
             // Token disimpan sementara di sini dan diambil SEKALI oleh
             // Dart lewat nativeTakeTokens(), lalu Dart menyimpannya
             // dengan flutter_secure_storage (Keystore). Tidak dicetak/log.
@@ -502,8 +513,10 @@ Java_id_mypresence_app_DiscordNative_nativeRefreshToken(JNIEnv* env, jclass, jst
             if (!result.Successful()) {
                 g_authState = "error";
                 g_authError = describeError("RefreshToken", result);
+                MP_LOGW("RefreshToken gagal: %s", g_authError.c_str());
                 return;
             }
+            MP_LOGI("RefreshToken sukses (expiresIn=%d)", expiresIn);
             g_lastAccessToken = accessToken;
             g_lastRefreshToken = refreshToken;
             g_lastExpiresIn = expiresIn;
@@ -526,11 +539,13 @@ Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv* env, jclass, jst
                     std::lock_guard<std::mutex> lock(g_authMutex);
                     g_authState = "linked";
                 }
+                MP_LOGI("UpdateToken sukses, Connect dipanggil");
                 g_client->Connect();
             } else {
                 std::lock_guard<std::mutex> lock(g_authMutex);
                 g_authState = "error";
                 g_authError = describeError("UpdateToken", result);
+                MP_LOGW("UpdateToken gagal: %s", g_authError.c_str());
             }
         });
     return JNI_TRUE;

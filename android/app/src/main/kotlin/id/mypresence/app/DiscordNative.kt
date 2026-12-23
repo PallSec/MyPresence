@@ -39,6 +39,10 @@ class DiscordNative {
     )
 
     private var libraryLoaded = false
+    private var initialized = false
+
+    /** True bila nativeInit sudah berhasil dipanggil sekali. */
+    val isInitialized: Boolean get() = initialized
 
     val sdkAvailable: Boolean
         get() = libraryLoaded && runCatching { nativeSdkAvailable() }.getOrDefault(false)
@@ -54,11 +58,22 @@ class DiscordNative {
     }
 
     fun init(appId: Long): Boolean {
-        if (!libraryLoaded || appId <= 0L) return false
-        return runCatching { nativeInit(appId) }.getOrElse { e ->
+        if (!libraryLoaded || appId <= 0L) {
+            Log.w(TAG, "init dibatalkan: libraryLoaded=$libraryLoaded appId=$appId")
+            return false
+        }
+        val ok = runCatching { nativeInit(appId) }.getOrElse { e ->
             Log.w(TAG, "nativeInit gagal: ${e.message}")
             false
         }
+        if (ok) initialized = true
+        return ok
+    }
+
+    /** Pastikan nativeInit sudah berjalan sebelum memanggil fungsi auth. */
+    private fun ensureInitialized(): Boolean {
+        if (initialized) return true
+        return init(BuildConfig.DISCORD_APP_ID)
     }
 
     /**
@@ -105,8 +120,18 @@ class DiscordNative {
 
     // --- OAuth2 PKCE wajib (scope GetDefaultPresenceScopes di native) ---
 
-    fun beginAuth(): Boolean =
-        if (libraryLoaded) runCatching { nativeBeginAuth() }.getOrDefault(false) else false
+    fun beginAuth(): Boolean {
+        // Tanpa nativeInit dulu, g_appId native masih 0 dan
+        // Authorize tidak pernah dipanggil (Discord tidak terbuka).
+        if (!ensureInitialized()) {
+            Log.w(TAG, "beginAuth dibatalkan: nativeInit belum berhasil")
+            return false
+        }
+        return runCatching { nativeBeginAuth() }.getOrElse { e ->
+            Log.w(TAG, "nativeBeginAuth gagal: ${e.message}")
+            false
+        }
+    }
 
     /** JSON: {"state":"idle|waiting|code_ready|exchanging|linked|error|needs_refresh","error":..,"status":..} */
     fun authStatus(): String =
@@ -114,7 +139,7 @@ class DiscordNative {
         else """{"state":"idle","status":"Disconnected"}"""
 
     fun exchangeAuth(): Boolean =
-        if (libraryLoaded) runCatching { nativeExchangeAuth() }.getOrDefault(false) else false
+        if (ensureInitialized()) runCatching { nativeExchangeAuth() }.getOrDefault(false) else false
 
     /** JSON {"accessToken":..,"refreshToken":..,"expiresIn":..}; token diambil sekali lalu dibersihkan native. */
     fun takeTokens(): String =
@@ -124,12 +149,12 @@ class DiscordNative {
 
     /** Client::RefreshToken — hasil baru diambil lewat takeTokens(). */
     fun refreshToken(refreshToken: String): Boolean =
-        if (libraryLoaded) runCatching { nativeRefreshToken(refreshToken) }.getOrDefault(false)
+        if (ensureInitialized()) runCatching { nativeRefreshToken(refreshToken) }.getOrDefault(false)
         else false
 
     /** Mengembalikan token tersimpan ke SDK + Connect(). Token tidak pernah dicetak/log. */
     fun restoreToken(accessToken: String): Boolean =
-        if (libraryLoaded) runCatching { nativeRestoreToken(accessToken) }.getOrDefault(false)
+        if (ensureInitialized()) runCatching { nativeRestoreToken(accessToken) }.getOrDefault(false)
         else false
 
     fun disconnectAuth() {

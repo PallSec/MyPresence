@@ -24,8 +24,9 @@ void main() {
   vec2 fragCoord = gl_FragCoord.xy;
   vec2 p = fragCoord - 0.5 * uSize;
   float d = roundedBoxSdf(p, 0.5 * uSize - vec2(1.0), uRadius);
+  // Tanpa discard (tidak didukung semua jalur SkSL): alpha diatur
+  // oleh `inside` di bawah, sehingga tepi luar tetap transparan.
   float inside = smoothstep(1.0, -1.0, d);
-  if (inside <= 0.001) discard;
 
   // Pembiasan di tepi: cahaya membesar dekat batas kaca.
   float edge = exp(-abs(d) / 5.0);

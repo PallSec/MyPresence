@@ -46,8 +46,9 @@ on:
       - '.github/workflows/build.yml'
 
 permissions:
-  contents: read
-  # Sementara, untuk mengirim ekor log build ke issue #2 saat gagal.
+  # contents: write diperlukan job emulator untuk push screenshot
+  # ke branch ci-screenshots.
+  contents: write
   issues: write
 
 jobs:
@@ -271,10 +272,48 @@ jobs:
         # tetap terlihat di langkah berikutnya.
         run: flutter analyze || true
 
-      - name: Unit & widget test (non-fatal)
-        # Dicatat di log; build tidak dibatalkan agar hasil
-        # build APK tetap terlihat.
-        run: flutter test || true
+      - name: Unit & widget test
+        # FATAL: semua 15 test harus lolos (terbukti run 49).
+        # Output dicatat ke test.log dan selalu dikirim ke issue #2.
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee test.log
+
+      - name: Kirim hasil test ke issue #2 (diagnostik sementara)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f test.log ]; then
+            {
+              echo "### Hasil test: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'full' }})"
+              echo ""
+              echo '```'
+              grep -nE "EXCEPTION|Error:|expected|Actual|Test failed|Some tests failed|FAILED|Timer is still pending|RenderBox|infinite|\+[0-9]+:|Some tests passed" test.log | head -80
+              echo '```'
+              echo ""
+              echo "### Ekor test.log"
+              echo '```'
+              tail -n 40 test.log
+              echo '```'
+            } > test-comment.md
+            python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("test-comment.md", encoding="utf-8").read()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/PallSec/MyPresence/issues/2/comments",
+              data=json.dumps({"body": body}).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("HTTP", resp.status)
+          PY
+          fi
 
       - name: Build APK (release bila keystore tersedia, debug bila tidak)
         run: |
@@ -404,3 +443,258 @@ jobs:
           fi
           echo "Unduh APK dari artifact 'mypresence-apk' di halaman run ini."
           rm -f android/mypresence-release.jks android/key.properties dist.apk
+
+  # Smoke test di emulator x86_64: instal APK, buka semua tab, tekan
+  # "Hubungkan", kumpulkan logcat + screenshot. Gagal bila crash atau
+  # Flutter exception. Logcat diposting ke issue #2, screenshot ke
+  # branch ci-screenshots.
+  emulator:
+    needs: build
+    if: ${{ needs.build.result == 'success' && (github.event.inputs.mode != 'preview') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unduh APK dari job build
+        uses: actions/download-artifact@v4
+        with:
+          name: mypresence-apk-${{ github.event.inputs.mode || 'full' }}
+          path: apk
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Pasang emulator dan system image x86_64
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Menggunakan sdkmanager bawaan: $ANDROID_HOME"
+          else
+            ANDROID_HOME="${ANDROID_HOME:-${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Android/sdk}"
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd /tmp
+            curl -fsSL --retry 3 -o cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip
+            unzip -q -o cmdline-tools.zip
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$ANDROID_HOME" \
+            "emulator" "platform-tools" "platforms;android-34" \
+            "system-images;android-34;google_apis;x86_64"
+          test -x "$ANDROID_HOME/emulator/emulator" || { echo "::error::emulator tidak terpasang"; exit 1; }
+          test -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" || { echo "::error::system image x86_64 tidak terpasang"; exit 1; }
+
+      - name: Aktifkan akses KVM
+        run: |
+          set -euo pipefail
+          sudo modprobe kvm_intel kvm_amd 2>/dev/null || true
+          ls -l /dev/kvm || { echo "::error::/dev/kvm tidak ada di runner ini (emulator x86_64 butuh akselerasi hardware)"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          sudo usermod -aG kvm "$USER" || true
+          echo "KVM siap: $(ls -l /dev/kvm)"
+
+      - name: Buat AVD dan jalankan emulator
+        run: |
+          set -euo pipefail
+          set -x
+          # Rekam seluruh output ke file agar dapat diposting ke issue #2
+          # (log step tidak dapat diunduh dari sandbox pengembang).
+          exec > >(tee -a emulator-step.log) 2>&1
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # avdmanager dan emulator harus memakai lokasi AVD yang sama;
+          # tanpa ini avdmanager menulis ke ~/.config/.android/avd
+          # sedangkan emulator mencari di $HOME/.android/avd.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd -n mypresence \
+            -k "system-images;android-34;google_apis;x86_64" -d pixel_6 \
+            --force > avd-create.log 2>&1 || avdmanager create avd -n mypresence \
+            -k "system-images;android-34;google_apis;x86_64" --force >> avd-create.log 2>&1
+          cat avd-create.log
+          avdmanager list avd || true
+          avdmanager list avd | grep -q 'Name: mypresence' || { echo "::error::AVD mypresence tidak dibuat"; exit 1; }
+          nohup emulator -avd mypresence -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader > emulator-boot.log 2>&1 &
+          echo $! > emulator.pid
+          echo "Emulator PID: $(cat emulator.pid)"
+          timeout 120 adb wait-for-device || echo "adb wait-for-device timeout (lanjutkan polling boot)."
+          for i in $(seq 1 48); do
+            if ! kill -0 "$(cat emulator.pid)" 2>/dev/null; then
+              echo "::error::Proses emulator mati sebelum boot selesai."
+              tail -n 60 emulator-boot.log || true
+              exit 1
+            fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
+              echo "Emulator boot selesai setelah $((i * 5)) detik."
+              break
+            fi
+            echo "Menunggu boot... ($i/48)"
+            sleep 5
+          done
+          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null || true)" != "1" ]; then
+            echo "::error::Emulator tidak boot dalam 240 detik."
+            tail -n 60 emulator-boot.log || true
+            exit 1
+          fi
+          adb devices -l
+
+      - name: Jalankan smoke test di emulator x86_64
+        run: |
+          set -o pipefail
+          {
+            echo "== Diagnostik awal =="
+            pwd
+            ls -la
+            ls -lh apk/ dist/ 2>/dev/null || true
+            head -5 scripts/emulator_smoke.sh
+            which adb || echo "adb TIDAK ditemukan di PATH"
+            adb version || true
+            adb devices -l || true
+            echo "== Smoke test =="
+          } | tee -a smoke-output.log
+          bash -x scripts/emulator_smoke.sh 2>&1 | tee -a smoke-output.log
+
+      - name: Matikan emulator
+        if: always()
+        run: |
+          if [ -f emulator.pid ]; then
+            kill "$(cat emulator.pid)" 2>/dev/null || true
+            sleep 2
+            kill -9 "$(cat emulator.pid)" 2>/dev/null || true
+          fi
+          adb kill-server 2>/dev/null || true
+
+      - name: Unggah logcat emulator
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-logcat
+          path: |
+            emulator-logcat.txt
+            emulator-logcat-filtered.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Unggah screenshot emulator
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Kirim logcat emulator ke issue #2
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ] && [ ! -f avd-create.log ] && [ ! -f emulator-step.log ]; then
+            echo "Semua log emulator tidak ada; lewati."
+            exit 0
+          fi
+          touch emulator-logcat-filtered.txt
+          {
+            echo "### Logcat emulator: run ${{ github.run_number }} (x86_64, API 34)"
+            echo ""
+            echo '```'
+            head -n 300 emulator-logcat-filtered.txt
+            echo '```'
+            if grep -qE 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt 2>/dev/null; then
+              echo ""
+              echo "### Temuan crash / Flutter exception"
+              echo '```'
+              grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt | head -20
+              echo '```'
+            fi
+            if [ -f emulator-boot.log ]; then
+              echo ""
+              echo "### Ekor log boot emulator"
+              echo '```'
+              tail -n 40 emulator-boot.log
+              echo '```'
+            fi
+            if [ -f avd-create.log ]; then
+              echo ""
+              echo "### Log pembuatan AVD"
+              echo '```'
+              tail -n 40 avd-create.log
+              echo '```'
+            fi
+            if [ -f emulator-step.log ]; then
+              echo ""
+              echo "### Ekor emulator-step.log"
+              echo '```'
+              tail -n 60 emulator-step.log
+              echo '```'
+            fi
+            if [ -f smoke-output.log ]; then
+              echo ""
+              echo "### Output smoke test"
+              echo '```'
+              tail -n 80 smoke-output.log
+              echo '```'
+            fi
+          } > emulator-comment.md
+          if [ "$(wc -c < emulator-comment.md)" -gt 60000 ]; then
+            head -c 60000 emulator-comment.md > emulator-comment.trim && mv emulator-comment.trim emulator-comment.md
+            echo "...(dipangkas di 60 KB)..." >> emulator-comment.md
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("emulator-comment.md", encoding="utf-8").read()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/PallSec/MyPresence/issues/2/comments",
+              data=json.dumps({"body": body}).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("HTTP", resp.status)
+          PY
+
+      - name: Push screenshot ke branch ci-screenshots
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -d screenshots ] || [ -z "$(ls -A screenshots 2>/dev/null)" ]; then
+            echo "Tidak ada screenshot; lewati."
+            exit 0
+          fi
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --depth 1 --branch ci-screenshots "$REPO_URL" /tmp/ci-screenshots; then
+            echo "Branch ci-screenshots belum ada; buat branch orphan."
+            git clone --depth 1 "$REPO_URL" /tmp/ci-screenshots
+            cd /tmp/ci-screenshots
+            git checkout --orphan ci-screenshots
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cd /tmp/ci-screenshots
+          mkdir -p screenshots
+          cp -r "$GITHUB_WORKSPACE/screenshots/." screenshots/
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan screenshot."
+            exit 0
+          fi
+          git -c user.name="MyPresence CI" -c user.email="ci@mypresence.local" \
+            commit -m "Screenshot emulator run ${{ github.run_number }} (${GITHUB_SHA::7})"
+          git push origin ci-screenshots
