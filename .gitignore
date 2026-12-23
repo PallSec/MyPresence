@@ -1,0 +1,38 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+coverage/
+
+# Android
+/android/.gradle/
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# Discord Social SDK — PROPRIETARY, jangan pernah commit.
+# Letakkan discord_partner_sdk.aar di android/app/libs/ secara lokal,
+# atau biarkan CI mengambilnya dari repo PRIVATE (lihat .github/workflows/build.yml).
+android/app/libs/*.aar
+android/app/libs/*.aar.part*
+android/app/libs/*.zip
+android/app/libs/*.jar
+
+# Rahasia / kunci
+key.properties
+**/*.keystore
+**/*.jks
+*.env
+.env
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
