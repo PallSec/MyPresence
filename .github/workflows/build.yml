@@ -86,11 +86,13 @@ jobs:
           java -version 2>&1 | head -3 || true
           ls -ld /usr/lib/android-sdk "$ANDROID_HOME" 2>/dev/null || true
 
-      - name: Pasang Android SDK, NDK, dan CMake
+      - name: Pasang Android SDK, NDK, dan CMake (best-effort)
+        # Sengaja tidak fatal: runner ubuntu-latest sudah membawa
+        # Android SDK, dan Flutter dapat menginstal komponen yang
+        # kurang saat build. Kegagalan di sini dicatat, bukan
+        # membatalkan build.
         run: |
-          set -uo pipefail
-          # ANDROID_HOME mungkin belum diatur pada runner; berikan
-          # nilai default dan teruskan ke langkah berikutnya.
+          set +e
           if [ -z "${ANDROID_HOME:-}" ]; then
             ANDROID_HOME="$RUNNER_TOOL_CACHE/Android/sdk"
           fi
@@ -99,23 +101,27 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$ANDROID_HOME JAVA_HOME=${JAVA_HOME:-}"
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          cd /tmp
-          curl -fsSL -o cmdline-tools.zip \
-            https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip
-          unzip -q -o cmdline-tools.zip
-          mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
-          mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "cmdline-tools belum ada, mengunduh..."
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd /tmp
+            curl -fsSL -o cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip || echo "unduh cmdline-tools gagal"
+            unzip -q -o cmdline-tools.zip || echo "ekstrak cmdline-tools gagal"
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/" || true
+          fi
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          sdkmanager --version || true
+          sdkmanager --version || echo "sdkmanager tidak tersedia"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;28.2.13676358" \
-            "cmake;3.22.1"
+            "cmake;3.22.1" || echo "beberapa komponen SDK gagal dipasang; Flutter akan mencoba sendiri"
           ls -l "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk" 2>/dev/null || true
+          exit 0
 
       - name: Setup Flutter (stable)
         uses: subosito/flutter-action@v2
@@ -203,6 +209,9 @@ jobs:
           echo "Keystore siap: $(du -h android/mypresence-release.jks | cut -f1)"
           # keystore & key.properties di-gitignore; hapus setelah build.
           echo "KEYSTORE_READY=true" >> "$GITHUB_ENV"
+
+      - name: Flutter doctor (diagnostik)
+        run: flutter doctor -v || true
 
       - name: Flutter pub get
         run: flutter pub get
