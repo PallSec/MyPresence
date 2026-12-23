@@ -404,6 +404,7 @@ Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
+    if (!g_client) return JNI_FALSE;
     std::string code, redirectUri, verifier;
     {
         std::lock_guard<std::mutex> lock(g_authMutex);

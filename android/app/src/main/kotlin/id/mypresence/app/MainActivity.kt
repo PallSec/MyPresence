@@ -389,14 +389,3 @@ class MainActivity : FlutterActivity() {
         private const val TAG = "MyPresence/Main"
     }
 }
-
-internal object ActivityManagerCompat {
-    fun isServiceRunning(context: Context, serviceClass: Class<*>): Boolean {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        @Suppress("DEPRECATION")
-        return am.getRunningServices(200).any {
-            it.service.packageName == context.packageName &&
-                it.service.className == ComponentName(context, serviceClass).className
-        }
-    }
-}
