@@ -500,10 +500,13 @@ jobs:
           set -euo pipefail
           export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          yes | avdmanager create avd -n mypresence \
+          avdmanager create avd -n mypresence \
             -k "system-images;android-34;google_apis;x86_64" -d pixel_6 \
-            --force >/dev/null 2>&1 || avdmanager create avd -n mypresence \
-            -k "system-images;android-34;google_apis;x86_64" --force
+            --force > avd-create.log 2>&1 || avdmanager create avd -n mypresence \
+            -k "system-images;android-34;google_apis;x86_64" --force >> avd-create.log 2>&1
+          cat avd-create.log
+          avdmanager list avd || true
+          test -d "$ANDROID_HOME/.android/avd/mypresence.avd" || { echo "::error::AVD mypresence tidak dibuat"; exit 1; }
           nohup emulator -avd mypresence -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader > emulator-boot.log 2>&1 &
           echo $! > emulator.pid
@@ -562,8 +565,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ]; then
-            echo "Logcat dan log boot tidak ada; lewati."
+          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ] && [ ! -f avd-create.log ]; then
+            echo "Logcat, log boot, dan log AVD tidak ada; lewati."
             exit 0
           fi
           touch emulator-logcat-filtered.txt
@@ -585,6 +588,13 @@ jobs:
               echo "### Ekor log boot emulator"
               echo '```'
               tail -n 40 emulator-boot.log
+              echo '```'
+            fi
+            if [ -f avd-create.log ]; then
+              echo ""
+              echo "### Log pembuatan AVD"
+              echo '```'
+              tail -n 40 avd-create.log
               echo '```'
             fi
           } > emulator-comment.md
