@@ -264,6 +264,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Kirim ekor log ke issue #2 (diagnostik sementara)
+        if: failure() && always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f build.log ]; then
+            {
+              echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
+              echo ""
+              echo '```'
+              tail -n 60 build.log
+              echo '```'
+            } > diag-comment.md
+            gh issue comment 2 --body-file diag-comment.md || true
+          else
+            echo "build.log tidak ada, tidak ada yang dikirim."
+          fi
+
       - name: Diagnostik setelah kegagalan build
         if: failure()
         run: |
