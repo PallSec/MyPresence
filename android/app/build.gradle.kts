@@ -35,6 +35,9 @@ val discordAppId: String =
 
 plugins {
     id("com.android.application")
+    // Dideklarasikan eksplisit agar blok kotlin {} di bawah selalu
+    // ter-resolve, tanpa bergantung pada urutan penerapan plugin.
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
