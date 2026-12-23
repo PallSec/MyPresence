@@ -47,6 +47,8 @@ on:
 
 permissions:
   contents: read
+  # Sementara, untuk mengirim ekor log build ke issue #2 saat gagal.
+  issues: write
 
 jobs:
   build:
