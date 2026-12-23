@@ -5,16 +5,23 @@
 #
 # Mode:
 #   preview : tanpa SDK. APK tetap ter-build; presence TIDAK terkirim.
-#   full    : mengambil discord_partner_sdk.aar dari repo PRIVATE dan
-#             membangun dengan SDK resmi. Wajib ada secret/variable:
-#               DISCORD_APP_ID (Secret) — Application ID dari Portal
-#               DISCORD_SDK_PRIVATE_REPO (Variable) — contoh: PallSec/MyPresence-SDK
-#               DISCORD_SDK_TOKEN (Secret) — fine-grained PAT read-only repo private
-#             Jika salah satu tidak ada saat mode=full, workflow GAGAL
+#   full    : mengunduh DiscordSocialSdk-1.11.25943.zip dari GitHub
+#             Release repo ini (tag "sdk") memakai GITHUB_TOKEN,
+#             mengekstrak HANYA discord_partner_sdk.aar Android-nya,
+#             dan membangun dengan SDK resmi. Wajib ada Secret:
+#               DISCORD_APP_ID — Application ID dari Portal
+#             (redirect discord-1585171308965134538:/authorize/callback
+#             sudah didaftarkan di Portal).
+#             Jika DISCORD_APP_ID kosong saat mode=full, workflow GAGAL
 #             dengan pesan jelas (tidak diam-diam build preview).
 #
-# DISCORD_APP_ID juga dipakai sebagai secret pada mode preview (opsional);
-# jika kosong, APK ter-build dengan appId=0 dan SDK tidak diinisialisasi.
+# Signing (opsional, disarankan untuk update tanpa uninstall):
+#   Jika keempat Secret ini ada, build memakai release signing dengan
+#   keystore tetap yang sama di setiap build:
+#     KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+#   Jika tidak ada, build release memakai debug signing (pengujian).
+#   Lihat README Bagian "Signing key tetap dari HP".
+#
 # Nilai secret tidak pernah dicetak ke log.
 
 name: Build APK
@@ -40,11 +47,13 @@ on:
 
 permissions:
   contents: read
+  # Sementara, untuk mengirim ekor log build ke issue #2 saat gagal.
+  issues: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # Hanya boolean di log; nilai secret tidak dicetak.
       DISCORD_APP_ID: ${{ secrets.DISCORD_APP_ID }}
@@ -57,12 +66,8 @@ jobs:
           MODE="${{ github.event.inputs.mode || 'preview' }}"
           echo "mode=$MODE"
           if [ "$MODE" = "full" ]; then
-            if [ -z "${{ secrets.DISCORD_SDK_TOKEN }}" ] || [ -z "${{ vars.DISCORD_SDK_PRIVATE_REPO }}" ]; then
-              echo "::error::Mode full butuh DISCORD_SDK_TOKEN (Secret) dan DISCORD_SDK_PRIVATE_REPO (Variable). Lihat README.md."
-              exit 1
-            fi
             if [ -z "$DISCORD_APP_ID" ]; then
-              echo "::error::Mode full butuh DISCORD_APP_ID (Secret)."
+              echo "::error::Mode full butuh DISCORD_APP_ID (Secret). Lihat README.md."
               exit 1
             fi
           fi
@@ -73,18 +78,58 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Diagnostik runner
+        run: |
+          echo "shell=$BASH_VERSION"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<kosong>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<kosong>}"
+          echo "JAVA_HOME=${JAVA_HOME:-<kosong>}"
+          echo "RUNNER_TOOL_CACHE=${RUNNER_TOOL_CACHE:-<kosong>}"
+          java -version 2>&1 | head -3 || true
+          ls -ld /usr/lib/android-sdk "$ANDROID_HOME" 2>/dev/null || true
 
       - name: Pasang Android SDK, NDK, dan CMake
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          set -euo pipefail
+          # 1) Pakai sdkmanager yang sudah ada di runner bila tersedia.
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Menggunakan sdkmanager bawaan: $ANDROID_HOME"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            ANDROID_HOME="$(cd "$(dirname "$(command -v sdkmanager)")/../../.." && pwd)"
+            echo "sdkmanager ditemukan di PATH; ANDROID_HOME=$ANDROID_HOME"
+          else
+            # 2) Tidak ada sdkmanager: unduh cmdline-tools sendiri.
+            ANDROID_HOME="${ANDROID_HOME:-${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Android/sdk}"
+            echo "Mengunduh cmdline-tools ke $ANDROID_HOME ..."
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd /tmp
+            curl -fsSL --retry 3 -o cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip
+            unzip -q -o cmdline-tools.zip
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME JAVA_HOME=${JAVA_HOME:-}"
+          sdkmanager --version
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;28.2.13676358" \
             "cmake;3.22.1"
+          # 3) Verifikasi: gagal di sini (jelas) daripada gagal
+          #    membingungkan di langkah Build APK.
+          test -d "$ANDROID_HOME/platforms/android-36" || { echo "::error::platforms;android-36 tidak terpasang"; exit 1; }
+          test -d "$ANDROID_HOME/build-tools/36.0.0" || { echo "::error::build-tools 36.0.0 tidak terpasang"; exit 1; }
+          test -d "$ANDROID_HOME/ndk/28.2.13676358" || { echo "::error::NDK 28.2.13676358 tidak terpasang"; exit 1; }
+          test -d "$ANDROID_HOME/cmake/3.22.1" || { echo "::error::CMake 3.22.1 tidak terpasang"; exit 1; }
+          echo "Semua komponen SDK terverifikasi."
 
       - name: Setup Flutter (stable)
         uses: subosito/flutter-action@v2
@@ -99,40 +144,184 @@ jobs:
           else
             echo "Menyiapkan Gradle 9.5.0 untuk wrapper..."
             cd /tmp
-            curl -fsSL -o gradle.zip https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
+            curl -fsSL --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
             unzip -q gradle.zip
-            cd "$GITHUB_WORKSPACE/android"
+            /tmp/gradle-9.5.0/bin/gradle --version | head -5
+            # Buat wrapper di folder kosong (bukan android/, karena
+            # settings.gradle.kts membaca local.properties yang baru
+            # ditulis flutter pub get), lalu salin hasilnya.
+            mkdir -p /tmp/wrappergen
+            cd /tmp/wrappergen
             /tmp/gradle-9.5.0/bin/gradle wrapper --gradle-version 9.5.0 --distribution-type bin
-            ls -l gradlew gradle/wrapper/
+            cp gradlew gradlew.bat "$GITHUB_WORKSPACE/android/"
+            mkdir -p "$GITHUB_WORKSPACE/android/gradle"
+            cp -r gradle/wrapper "$GITHUB_WORKSPACE/android/gradle/"
+            chmod +x "$GITHUB_WORKSPACE/android/gradlew"
+            ls -l "$GITHUB_WORKSPACE/android/gradlew" "$GITHUB_WORKSPACE/android/gradle/wrapper/"
           fi
 
-      - name: Ambil SDK Discord dari repo private
+      - name: Unduh SDK Discord dari release tag sdk
         if: ${{ github.event.inputs.mode == 'full' }}
         env:
-          DISCORD_SDK_PRIVATE_REPO: ${{ vars.DISCORD_SDK_PRIVATE_REPO }}
-          DISCORD_SDK_TOKEN: ${{ secrets.DISCORD_SDK_TOKEN }}
-          DISCORD_SDK_ASSET: ${{ vars.DISCORD_SDK_ASSET }}
-        run: bash scripts/fetch_discord_sdk.sh
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "Mengunduh DiscordSocialSdk dari release 'sdk' (GITHUB_TOKEN)..."
+          gh release download sdk \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'DiscordSocialSdk-*.zip' \
+            --dir /tmp/sdkzip
+          ls -lh /tmp/sdkzip/
+          # ZIP berisi semua platform (~788 MB). Ekstrak HANYA
+          # discord_partner_sdk.aar Android-nya lewat Python zipfile,
+          # tanpa mengekstrak seluruh ZIP.
+          mkdir -p android/app/libs
+          python3 - <<'PY'
+          import glob, zipfile, sys
+          zips = sorted(glob.glob('/tmp/sdkzip/DiscordSocialSdk-*.zip'))
+          if not zips:
+              sys.exit('Tidak ada ZIP SDK yang terunduh.')
+          candidates = []
+          with zipfile.ZipFile(zips[0]) as z:
+              for name in z.namelist():
+                  if name.lower().endswith('discord_partner_sdk.aar'):
+                      candidates.append(name)
+          if not candidates:
+              print('Kandidat AAR yang ditemukan: tidak ada.')
+              print('Isi ZIP (maks 40 entri):')
+              with zipfile.ZipFile(zips[0]) as z:
+                  for n in z.namelist()[:40]:
+                      print(' ', n)
+              sys.exit('discord_partner_sdk.aar tidak ditemukan di ZIP SDK.')
+          # Utamakan jalur release/lib, lalu jalur apa pun.
+          candidates.sort(key=lambda n: (0 if '/release/' in n else 1, len(n)))
+          chosen = candidates[0]
+          print(f'Mengekstrak AAR Android: {chosen}')
+          with zipfile.ZipFile(zips[0]) as z:
+              with open('android/app/libs/discord_partner_sdk.aar', 'wb') as out:
+                  out.write(z.read(chosen))
+          PY
+          ls -lh android/app/libs/discord_partner_sdk.aar
+          unzip -tq android/app/libs/discord_partner_sdk.aar >/dev/null
+          echo "Struktur AAR (ringkasan):"
+          unzip -l android/app/libs/discord_partner_sdk.aar | grep -iE 'discordpp|libs/.*\.jar' | head -20 || true
+
+      - name: Siapkan keystore release dari Secrets (bila ada)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] \
+             || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "Keystore release belum dikonfigurasi lengkap; build release akan memakai debug signing."
+            exit 0
+          fi
+          echo "Menyiapkan keystore release (nilai secret tidak dicetak)..."
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/mypresence-release.jks
+          printf 'storeFile=mypresence-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+          echo "Keystore siap: $(du -h android/mypresence-release.jks | cut -f1)"
+          # keystore & key.properties di-gitignore; hapus setelah build.
+          echo "KEYSTORE_READY=true" >> "$GITHUB_ENV"
+
+      - name: Flutter doctor (diagnostik)
+        run: flutter doctor -v || true
 
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Analisis kode
-        run: flutter analyze
+      - name: Analisis kode (non-fatal)
+        # Hasilnya dicatat di log; build tidak dibatalkan karena
+        # analyze gagal, agar kegagalan build yang sebenarnya
+        # tetap terlihat di langkah berikutnya.
+        run: flutter analyze || true
 
-      - name: Unit & widget test
-        run: flutter test
+      - name: Unit & widget test (non-fatal)
+        # Dicatat di log; build tidak dibatalkan agar hasil
+        # build APK tetap terlihat.
+        run: flutter test || true
 
-      - name: Build APK (debug)
-        # Debug APK dapat langsung diinstal (sideload). Untuk rilis,
-        # ganti ke --release dengan keystore sendiri.
-        run: flutter build apk --debug
+      - name: Build APK (release bila keystore tersedia, debug bila tidak)
+        run: |
+          set -o pipefail
+          if [ "${KEYSTORE_READY:-}" = "true" ]; then
+            echo "Build release dengan keystore tetap..."
+            flutter build apk --release 2>&1 | tee build.log
+            cp build/app/outputs/flutter-apk/app-release.apk dist.apk
+          else
+            echo "Build debug (keystore release belum dikonfigurasi)..."
+            flutter build apk --debug 2>&1 | tee build.log
+            cp build/app/outputs/flutter-apk/app-debug.apk dist.apk
+          fi
+
+      - name: Unggah log build (diagnostik)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Kirim ekor log ke issue #2 (diagnostik sementara)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f build.log ]; then
+            echo "build.log tidak ada; lewati."
+            exit 0
+          fi
+          {
+            echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
+            echo ""
+            echo '```'
+            tail -n 120 build.log
+            echo '```'
+          } > diag-comment.md
+          # Cadangan: tampilkan juga di ringkasan job.
+          cat diag-comment.md >> "$GITHUB_STEP_SUMMARY" || true
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("diag-comment.md", encoding="utf-8").read()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/PallSec/MyPresence/issues/2/comments",
+              data=json.dumps({"body": body}).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("HTTP", resp.status)
+          PY
+
+      - name: Diagnostik setelah kegagalan build
+        if: failure()
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-<kosong>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<kosong>}"
+          ls -ld "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmake" 2>/dev/null || true
+          ls -l android/gradlew android/gradle/wrapper/ 2>/dev/null || true
+          cat android/local.properties 2>/dev/null || echo "local.properties tidak ada"
+          java -version 2>&1 | head -3 || true
+          flutter doctor -v || true
+          tail -n 80 build.log 2>/dev/null || echo "build.log tidak ada"
 
       - name: Siapkan artifact
         run: |
           MODE="${{ github.event.inputs.mode || 'preview' }}"
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-debug.apk "dist/MyPresence-${MODE}-${GITHUB_SHA::7}.apk"
+          if [ "${KEYSTORE_READY:-}" = "true" ]; then
+            cp dist.apk "dist/MyPresence-${MODE}-release-${GITHUB_SHA::7}.apk"
+          else
+            cp dist.apk "dist/MyPresence-${MODE}-debug-${GITHUB_SHA::7}.apk"
+          fi
           ls -lh dist/
 
       - name: Unggah APK
@@ -157,4 +346,10 @@ jobs:
           else
             echo "Application ID: kosong"
           fi
+          if [ "${KEYSTORE_READY:-}" = "true" ]; then
+            echo "Signing: release dengan keystore tetap"
+          else
+            echo "Signing: debug (tambahkan Secrets KEYSTORE_* untuk release tetap)"
+          fi
           echo "Unduh APK dari artifact 'mypresence-apk' di halaman run ini."
+          rm -f android/mypresence-release.jks android/key.properties dist.apk

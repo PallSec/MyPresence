@@ -173,7 +173,7 @@ class _LargeImage extends StatelessWidget {
       child = Image.network(
         image,
         fit: BoxFit.cover,
-        errorBuilder: (_, _, _) =>
+        errorBuilder: (_, __, ___) =>
             const Icon(Icons.broken_image, color: Colors.white54, size: 36),
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : const SizedBox.shrink(),
@@ -229,7 +229,7 @@ class _LargeImage extends StatelessWidget {
                     ? Image.network(
                         payload.smallImage,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(
+                        errorBuilder: (_, __, ___) => const Icon(
                           Icons.apps,
                           size: 18,
                           color: Colors.white70,

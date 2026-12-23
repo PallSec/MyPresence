@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/app_config.dart';
 import '../services/presence_store.dart';
+import 'account_screen.dart';
 import '../theme.dart';
 import '../widgets/presence_preview.dart';
 
@@ -56,18 +57,24 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _goToAccount(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => AccountScreen(store: store)),
+    );
+  }
+
   Future<void> _runTest() async {
     setState(() {
       _busy = true;
       _lastResult = null;
     });
-    final ok = await store.testPayload(_testPayload());
+    final result = await store.testPayload(_testPayload());
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _lastResult = ok
+      _lastResult = result.ok
           ? 'Terkirim ke Discord. Minimize aplikasi ini, lalu buka aplikasi lain dan minta teman memeriksa profilmu.'
-          : 'Gagal terkirim. Periksa: SDK terpasang di build ini? Application ID terisi? Aplikasi Discord terpasang & masuk? Izin penggunaan diberikan?';
+          : (result.error ?? 'Gagal terkirim.');
     });
   }
 
@@ -82,12 +89,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _toggleService(bool on) async {
+    String? error;
     if (on) {
-      await store.startService();
+      error = await store.startService();
     } else {
       await store.stopService();
     }
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      if (error != null) {
+        _lastResult = error;
+        // Balikkan sakelar secara visual karena service tidak dimulai.
+        store.serviceRunning = false;
+      }
+    });
   }
 
   @override
@@ -102,11 +117,35 @@ class _HomeScreenState extends State<HomeScreen> {
         const SizedBox(height: 4),
         const Text(
           'Tampilkan aplikasi yang sedang dibuka sebagai Discord Rich Presence. '
-          'Tanpa login dan tanpa token akun.',
+          'Login Discord (OAuth2 PKCE) dulu, lalu presence dikirim ke Discord.',
           style: TextStyle(color: DiscordTheme.textMuted),
         ),
         const SizedBox(height: 16),
         _StatusCard(store: store),
+        const SizedBox(height: 16),
+        if (!store.hasToken)
+          Card(
+            color: DiscordTheme.yellow.withValues(alpha: 0.12),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_outline, color: DiscordTheme.yellow),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Belum login. Hubungkan akun Discord (OAuth2 PKCE) '
+                      'sebelum tombol uji dan deteksi otomatis bekerja.',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _goToAccount(context),
+                    child: const Text('Masuk'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         const SizedBox(height: 16),
         Card(
           child: Padding(
@@ -241,6 +280,8 @@ class _StatusCard extends StatelessWidget {
       ('Build', store.sdkAvailable ? 'FULL — SDK terpasang' : 'PREVIEW — tanpa SDK'),
       ('Application ID', store.discordAppId > 0 ? 'Terisi (${store.discordAppId})' : 'Belum terisi'),
       ('Aplikasi Discord', store.discordInstalled ? 'Terpasang' : 'Tidak terpasang'),
+      ('Internet', store.isOnline ? 'Terhubung' : 'Tidak ada internet'),
+      ('Login Discord', store.hasToken ? 'Terhubung' : 'Belum login'),
       ('Akses penggunaan', store.usageAccessGranted ? 'Diberikan' : 'Belum diberikan'),
       ('Penghemat baterai', store.batteryIgnored ? 'Dikecualikan' : 'Belum dikecualikan'),
       ('Service', store.serviceRunning ? 'Berjalan' : 'Berhenti'),
@@ -277,8 +318,7 @@ class _StatusCard extends StatelessWidget {
                 padding: EdgeInsets.only(top: 10),
                 child: Text(
                   'Build preview tidak mengirim apa pun ke Discord. '
-                  'Letakkan discord_partner_sdk.aar di android/app/libs/ '
-                  'atau aktifkan fetch dari repo private di GitHub Actions.',
+                  'Jalankan workflow mode `full` agar SDK diunduh dari release tag `sdk`.',
                   style: TextStyle(color: DiscordTheme.yellow),
                 ),
               ),

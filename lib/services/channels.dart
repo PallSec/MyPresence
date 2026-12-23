@@ -91,7 +91,7 @@ class DiscordChannel {
     }
   }
 
-  // --- OAuth2 PKCE opsional ---
+  // --- OAuth2 PKCE (wajib) ---
 
   Future<bool> beginAuth() async {
     try {
@@ -139,6 +139,20 @@ class DiscordChannel {
       return Map<String, dynamic>.from(jsonDecode(raw) as Map);
     } catch (_) {
       return const {};
+    }
+  }
+
+  Future<bool> refreshToken(String refreshToken) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'refreshToken',
+            {'refreshToken': refreshToken},
+          ) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
@@ -261,6 +275,16 @@ class SystemChannel {
       // Abaikan.
     } on MissingPluginException {
       // Abaikan.
+    }
+  }
+
+  Future<bool> isOnline() async {
+    try {
+      return await _channel.invokeMethod<bool>('isOnline') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

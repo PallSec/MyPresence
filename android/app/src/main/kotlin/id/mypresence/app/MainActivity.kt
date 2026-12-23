@@ -2,7 +2,6 @@ package id.mypresence.app
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,8 +15,6 @@ import android.os.Process
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -36,43 +33,56 @@ import java.util.Locale
  */
 class MainActivity : FlutterActivity() {
 
-    private val discordChannel = MethodChannel("id.mypresence.app/discord")
-    private val systemChannel = MethodChannel("id.mypresence.app/system")
+    // Dibuat di configureFlutterEngine karena MethodChannel kini
+    // membutuhkan BinaryMessenger dari FlutterEngine.
+    private lateinit var discordChannel: MethodChannel
+    private lateinit var systemChannel: MethodChannel
 
     private val native = DiscordNative()
 
     private var pendingExportContent: String? = null
-
-    private val exportLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val uri = result.data?.data
-            val content = pendingExportContent
-            pendingExportContent = null
-            if (result.resultCode == Activity.RESULT_OK && uri != null && content != null) {
-                runCatching {
-                    contentResolver.openOutputStream(uri, "w")?.use { it.write(content.toByteArray()) }
-                }
-            }
-            // Hasil picker tidak dikembalikan via channel (fire-and-forget);
-            // UI mengonfirmasi lewat dialog setelah menekan tombol ekspor.
-        }
-
-    private val importLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val uri = result.data?.data
-            val text = if (result.resultCode == Activity.RESULT_OK && uri != null) {
-                runCatching {
-                    contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                }.getOrNull()
-            } else {
-                null
-            }
-            // Dikirim sebagai EventChannel-like via result stored + poll.
-            lastImportResult = text
-            lastImportDone = true
-        }
     private var lastImportResult: String? = null
     private var lastImportDone = false
+
+    private companion object {
+        const val REQ_EXPORT = 4102
+        const val REQ_IMPORT = 4103
+        const val TAG = "MyPresence/Main"
+    }
+
+    // Ekspor/impor memakai startActivityForResult klasik: tidak butuh
+    // dependensi activity-ktx (registerForActivityResult) yang tidak
+    // ada di classpath build ini.
+    @Deprecated("Digunakan untuk picker dokumen ekspor/impor")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_EXPORT -> {
+                val uri = data?.data
+                val content = pendingExportContent
+                pendingExportContent = null
+                if (resultCode == Activity.RESULT_OK && uri != null && content != null) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri, "w")
+                            ?.use { it.write(content.toByteArray()) }
+                    }
+                }
+                // Fire-and-forget; UI mengonfirmasi lewat dialog.
+            }
+            REQ_IMPORT -> {
+                val uri = data?.data
+                lastImportResult = if (resultCode == Activity.RESULT_OK && uri != null) {
+                    runCatching {
+                        contentResolver.openInputStream(uri)
+                            ?.use { it.bufferedReader().readText() }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                lastImportDone = true
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +94,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        discordChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "id.mypresence.app/discord",
+        )
+        systemChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "id.mypresence.app/system",
+        )
         discordChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getInfo" -> result.success(
@@ -129,7 +147,11 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "isServiceRunning" -> result.success(
-                    ActivityManagerCompat.isServiceRunning(this, PresenceService::class.java)
+                    // Tidak memakai getRunningServices() (disembunyikan
+                    // di API 26+); service menulis statusnya sendiri
+                    // ke SharedPreferences.
+                    getSharedPreferences(PresenceService.PREFS_STATUS, MODE_PRIVATE)
+                        .getBoolean("running", false)
                 )
                 "getServiceStatus" -> {
                     val prefs = getSharedPreferences(PresenceService.PREFS_STATUS, MODE_PRIVATE)
@@ -150,6 +172,10 @@ class MainActivity : FlutterActivity() {
                 "authStatus" -> result.success(native.authStatus())
                 "exchangeAuth" -> result.success(native.exchangeAuth())
                 "takeTokens" -> result.success(native.takeTokens())
+                "refreshToken" -> {
+                    val token = call.argument<String>("refreshToken") ?: ""
+                    result.success(native.refreshToken(token))
+                }
                 "restoreToken" -> {
                     val token = call.argument<String>("accessToken") ?: ""
                     result.success(native.restoreToken(token))
@@ -214,7 +240,7 @@ class MainActivity : FlutterActivity() {
                         type = "application/json"
                         putExtra(Intent.EXTRA_TITLE, "mypresence-settings.json")
                     }
-                    exportLauncher.launch(intent)
+                    startActivityForResult(intent, REQ_EXPORT)
                     result.success(true)
                 }
                 "importJson" -> {
@@ -225,7 +251,7 @@ class MainActivity : FlutterActivity() {
                         type = "application/json"
                         addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
-                    importLauncher.launch(intent)
+                    startActivityForResult(intent, REQ_IMPORT)
                     result.success(true)
                 }
                 "takeImportResult" -> {
@@ -236,6 +262,7 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                 }
+                "isOnline" -> result.success(isOnline())
                 "isDiscordInstalled" -> result.success(DiscordNative.isDiscordInstalled(packageManager))
                 "openDiscord" -> {
                     runCatching {
@@ -286,7 +313,7 @@ class MainActivity : FlutterActivity() {
                 apps += mapOf(
                     "packageName" to info.packageName,
                     "label" to label,
-                    "isSystem" to pm.isSystemApp(info),
+                    "isSystem" to ((info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0),
                     "iconBase64" to (iconToBase64(info) ?: ""),
                 )
             }
@@ -328,7 +355,7 @@ class MainActivity : FlutterActivity() {
             val e = android.app.usage.UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(e)
-                if (e.type == android.app.usage.UsageEvents.Event.TYPE_ACTIVITY_RESUMED) {
+                if (e.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
                     last = e.packageName
                 }
             }
@@ -337,6 +364,20 @@ class MainActivity : FlutterActivity() {
             null
         }
     }
+
+    private fun isOnline(): Boolean = runCatching {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val network = cm.activeNetwork ?: return false
+            cm.getNetworkCapabilities(network)?.hasCapability(
+                android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            ) == true
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }.getOrDefault(false)
 
     private fun hasUsageAccess(): Boolean {
         val appOps = getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
@@ -365,19 +406,4 @@ class MainActivity : FlutterActivity() {
 
     private val powerManager: android.os.PowerManager
         get() = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-
-    companion object {
-        private const val TAG = "MyPresence/Main"
-    }
-}
-
-internal object ActivityManagerCompat {
-    fun isServiceRunning(context: Context, serviceClass: Class<*>): Boolean {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        @Suppress("DEPRECATION")
-        return am.getRunningServices(200).any {
-            it.service.packageName == context.packageName &&
-                it.service.className == ComponentName(context, serviceClass).className
-        }
-    }
 }

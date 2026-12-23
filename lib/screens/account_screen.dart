@@ -5,14 +5,14 @@ import 'package:flutter/material.dart';
 import '../services/presence_store.dart';
 import '../theme.dart';
 
-/// Login Discord OAuth2 PKCE opsional — jalur resmi via Discord Social
-/// SDK, redirect discord-<APP_ID>:/authorize/callback.
+/// Login Discord OAuth2 PKCE — wajib sebelum presence diterbitkan.
+/// Jalur resmi via Discord Social SDK, redirect
+/// discord-1585171308965134538:/authorize/callback.
 ///
-/// Presence TANPA login tetap bekerja (lewat RPC ke aplikasi Discord).
-/// Halaman ini hanya untuk menghubungkan akun bila Public Client telah
-/// diaktifkan di Developer Portal. Tidak ada kata sandi atau token akun
-/// yang diminta di sini; token yang diterima SDK disimpan dengan
-/// flutter_secure_storage dan tidak pernah dicetak.
+/// Scope dari Client::GetDefaultPresenceScopes() di native. Tidak ada
+/// kata sandi atau token akun yang diminta; token yang diterima SDK
+/// disimpan dengan flutter_secure_storage dan diperbarui otomatis
+/// lewat Client::RefreshToken.
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key, required this.store});
   final PresenceStore store;
@@ -109,20 +109,19 @@ class _AccountScreenState extends State<AccountScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Tanpa login (disarankan)',
+                  'Login wajib (OAuth2 PKCE)',
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'MyPresence menampilkan status lewat aplikasi Discord '
-                  'yang sudah terpasang dan masuk. Tidak ada kata sandi '
-                  'atau token yang diminta — ini jalur resmi Social SDK '
-                  '1.10+ untuk Android.',
+                  'Presence diterbitkan setelah kamu masuk dengan OAuth2 '
+                  'PKCE resmi (scope presence dari SDK). Tidak ada kata '
+                  'sandi atau token akun yang diminta di aplikasi ini.',
                   style: TextStyle(color: DiscordTheme.textMuted),
                 ),
                 const SizedBox(height: 16),
                 const Text(
-                  'Login opsional (OAuth2 PKCE)',
+                  'Cara kerja',
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),
@@ -149,7 +148,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   OutlinedButton.icon(
                     onPressed: _working ? null : _logout,
                     icon: const Icon(Icons.logout),
-                    label: const Text('Putuskan akun'),
+                    label: const Text('Putuskan Akun'),
                   )
                 else
                   FilledButton.icon(
@@ -181,7 +180,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 Text(
                   '• Token Discord milik pengguna tidak pernah diminta.\n'
                   '• Tidak ada self-bot / gateway dengan token akun.\n'
-                  '• Token OAuth2 (jika login opsional dipakai) hanya '
+                  '• Token OAuth2 hanya '
                   'disimpan di Keystore perangkat lewat '
                   'flutter_secure_storage.',
                 ),
