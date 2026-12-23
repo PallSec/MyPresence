@@ -504,6 +504,11 @@ jobs:
           exec > >(tee -a emulator-step.log) 2>&1
           export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # avdmanager dan emulator harus memakai lokasi AVD yang sama;
+          # tanpa ini avdmanager menulis ke ~/.config/.android/avd
+          # sedangkan emulator mencari di $HOME/.android/avd.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           avdmanager create avd -n mypresence \
             -k "system-images;android-34;google_apis;x86_64" -d pixel_6 \
             --force > avd-create.log 2>&1 || avdmanager create avd -n mypresence \
