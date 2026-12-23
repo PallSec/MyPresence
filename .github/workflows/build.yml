@@ -276,17 +276,17 @@ jobs:
         # build APK tetap terlihat. Akan fatal setelah semua lolos.
         run: flutter test 2>&1 | tee test.log || true
 
-      - name: Kirim hasil test gagal ke issue #2
+      - name: Kirim hasil test ke issue #2 (diagnostik sementara)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f test.log ] && grep -qE "Some tests failed|FAILED" test.log; then
+          if [ -f test.log ]; then
             {
-              echo "### Test gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'full' }})"
+              echo "### Hasil test: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'full' }})"
               echo ""
               echo '```'
-              grep -nE "EXCEPTION|Error:|expected|Actual|Test failed|Some tests failed|FAILED|Timer is still pending|RenderBox|infinite" test.log | head -60
+              grep -nE "EXCEPTION|Error:|expected|Actual|Test failed|Some tests failed|FAILED|Timer is still pending|RenderBox|infinite|\+[0-9]+:|Some tests passed" test.log | head -80
               echo '```'
               echo ""
               echo "### Ekor test.log"
@@ -310,9 +310,6 @@ jobs:
           with urllib.request.urlopen(req) as resp:
               print("HTTP", resp.status)
           PY
-          else
-            echo "Test lolos atau test.log tidak ada."
-          fi
 
       - name: Build APK (release bila keystore tersedia, debug bila tidak)
         run: |
