@@ -131,6 +131,11 @@ void main() {
     );
     expect(find.text('Uji: Playing Test'), findsOneWidget);
 
+    // Gulir ke atas lagi: nav bar menyusut (label hilang) saat
+    // digulir ke bawah.
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 600));
+    await tester.pump(const Duration(milliseconds: 200));
+
     await goToTab(tester, 'Akun');
     expect(find.text('Status: terhubung (token tersimpan aman di perangkat).'),
         findsOneWidget);
