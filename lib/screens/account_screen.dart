@@ -41,12 +41,18 @@ class _AccountScreenState extends State<AccountScreen> {
     });
     final started = await store.beginAuth();
     if (!started) {
+      // Tampilkan penyebab sebenarnya dari native bila ada.
+      final status = await store.authStatusJson();
+      final nativeError = status['error'] as String? ?? '';
+      final nativeStatus = status['status'] as String? ?? '';
       if (mounted) {
         setState(() {
           _working = false;
-          _message =
-              'Tidak bisa memulai login. Pastikan build FULL (SDK terpasang), '
-              'Application ID terisi, dan Public Client aktif di Portal.';
+          _message = nativeError.isNotEmpty
+              ? 'Tidak bisa memulai login — $nativeError'
+              : 'Tidak bisa memulai login. Pastikan build FULL (SDK terpasang), '
+                  'Application ID terisi, dan Public Client aktif di Portal.'
+                  '${nativeStatus.isNotEmpty ? ' (status SDK: $nativeStatus)' : ''}';
         });
       }
       return;
@@ -73,8 +79,11 @@ class _AccountScreenState extends State<AccountScreen> {
         if (mounted) {
           setState(() {
             _working = false;
-            _message = 'Login gagal (${status['error'] ?? 'tidak diketahui'}). '
-                'Periksa redirect URI dan Public Client di Portal.';
+            final cause = (status['error'] as String? ?? '').trim();
+            _message = cause.isNotEmpty
+                ? 'Login gagal: $cause'
+                : 'Login gagal (status SDK: ${status['status'] ?? 'tidak diketahui'}). '
+                    'Periksa redirect URI dan Public Client di Portal.';
           });
         }
       }

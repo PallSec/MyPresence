@@ -125,7 +125,7 @@ pengaturan/token ikut hilang. Ikuti ini **sekali**, dari HP:
    ```sh
    pkg update && pkg install openjdk -y
    keytool -genkeypair -v -keystore ~/mypresence-release.jks \
-     -alias mypresence -keyalg RSA -keysize 2049 -validity 10000
+     -alias mypresence -keyalg RSA -keysize 2048 -validity 10000
    ```
 
    Catat **store password** dan **key password** yang kamu ketik.
@@ -142,6 +142,8 @@ yang bisa menandatangani update** dengan key yang sama lagi.
 
 ```sh
 base64 -w0 ~/mypresence-release.jks > ~/mypresence-release.b64
+# Bila Termux tidak punya flag -w0:
+# base64 ~/mypresence-release.jks | tr -d '\n' > ~/mypresence-release.b64
 ```
 
 Buka file `.b64` di Termux (`nano ~/mypresence-release.b64`), salin
@@ -188,7 +190,7 @@ hasil tes/log dari HP. Status di bawah diperbarui setiap tahap.
 
 | Tahap | Isi | Status |
 |-------|-----|--------|
-| 1 | Build full + login PKCE + tombol “Playing Test” muncul di Discord | 🔧 Build **preview** lolos CI (run 51281900295); build **full** menunggu Secret `DISCORD_APP_ID` diisi, lalu uji di HP |
+| 1 | Build full + login PKCE + tombol “Playing Test” muncul di Discord | 🔧 Build **full** lolos CI (run 51290598934, artifact `mypresence-apk-full`); menunggu uji di HP. APK saat ini masih *debug signing* — isi Secret keystore (Bagian Signing) lalu jalankan ulang agar jadi *release signing* |
 | 2 | Tes minimize + tipe selain Playing | ⏳ Menunggu Tahap 1 |
 | 3 | Deteksi otomatis (service, timer, hemat baterai) | ⏳ Menunggu Tahap 2 |
 | 4 | Mode custom penuh | ⏳ Menunggu Tahap 3 |
@@ -211,20 +213,19 @@ yang muncul di aplikasi. Periksa urutan: SDK terpasang? →
 Application ID terisi? → internet? → Discord terpasang? → sudah
 login? Semua ditampilkan di kartu “Status koneksi” Beranda.
 
-**Belum diuji**: build CI mode full (SDK belum pernah diunduh di CI —
-`gh release download` tag `sdk` belum dijalankan), login PKCE di
-perangkat nyata, dan publikasi presence. SDK tidak bisa diunduh di
-lingkungan pengembangan ini (host release-assets diblokir), sehingga
-kecocokan header diverifikasi terhadap referensi `discordpp.h` resmi
-yang terpublikasi, bukan header dari ZIP 1.11.25943 itu sendiri.
+**Belum diuji**: login PKCE di perangkat nyata, publikasi presence
+(“Playing Test” muncul di Discord), dan build release dengan keystore
+tetap. SDK tidak bisa diunduh di lingkungan pengembangan ini (host
+release-assets diblokir), tetapi workflow CI mencetak manifest AAR dan
+tanda tangan `discordpp.h` ke issue #2 saat build gagal, sehingga
+kompatibilitas kode dengan header SDK 1.11.25943 yang sebenarnya sudah
+terverifikasi lewat kompilasi bridge FULL di CI.
 
-**Yang sudah terbukti di CI**: build preview (stub native, tanpa AAR)
-berhasil end-to-end — `flutter analyze`, `flutter test`, dan
-`flutter build apk --debug` lolos, artifact `mypresence-apk-preview`
-(±79 MB) terunggah. Ini membuktikan pipeline, wrapper Gradle, instalasi
-SDK Android/NDK/CMake, dan seluruh kode Dart/Kotlin/C++ stub bisa
-dikompilasi. Jalan terakhir yang dibuktikan adalah kompilasi bridge
-FULL terhadap header SDK asli.
+**Yang sudah terbukti di CI**:
+- Build preview (stub native, tanpa AAR) lolos end-to-end.
+- Build **full** (SDK diunduh dari release tag `sdk`, bridge FULL
+  dikompilasi terhadap `discordpp.h` asli) lolos — run 51290598934,
+  artifact `mypresence-apk-full` (±91 MB), masih *debug signing*.
 
 ---
 
