@@ -314,9 +314,13 @@ class PresenceStore extends ChangeNotifier {
         }
         if (next['state'] == 'error') {
           // Refresh token tidak lagi berlaku (dicabut/kedaluwarsa):
-          // hapus token lokal agar pengguna masuk ulang dengan jelas.
+          // hapus token lokal agar pengguna masuk ulang dengan jelas,
+          // tetapi tampilkan penyebab sebenarnya dari SDK.
+          final cause = (next['error'] as String? ?? '').trim();
           await logout();
-          return 'Sesi sudah tidak berlaku. Masuk lagi di tab Akun.';
+          return cause.isNotEmpty
+              ? 'Sesi sudah tidak berlaku: $cause Masuk lagi di tab Akun.'
+              : 'Sesi sudah tidak berlaku. Masuk lagi di tab Akun.';
         }
       }
       return 'Pembaruan sesi belum selesai. Coba lagi sebentar lagi.';

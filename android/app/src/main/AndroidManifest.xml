@@ -62,12 +62,13 @@
 
         <!-- AuthenticationActivity milik Discord Social SDK: menangani
              redirect OAuth2 PKCE discord-<APP_ID>:/authorize/callback.
-             Hanya relevan saat login opsional; presence tanpa login
-             tidak memakai activity ini. -->
+             Login wajib sebelum presence diterbitkan. Atribut launchMode
+             sengaja TIDAK diset di sini: AAR mendeklarasikannya
+             (singleTask) dan nilai berbeda di sini menyebabkan manifest
+             merger gagal. Hanya intent-filter yang ditambahkan. -->
         <activity
             android:name="com.discord.socialsdk.AuthenticationActivity"
             android:exported="true"
-            android:launchMode="singleTop"
             tools:node="merge">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

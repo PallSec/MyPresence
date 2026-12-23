@@ -86,6 +86,37 @@ std::string statusToString(int code) {
     }
 }
 
+// Pesan error ASLI dari SDK (ClientResult::Error) — ditampilkan apa
+// adanya ke UI agar penyebab kegagalan login terlihat, bukan teks
+// generik. Token tidak pernah masuk ke sini.
+std::string describeError(const char* op, const discordpp::ClientResult& result) {
+    std::string detail = result.Error();
+    if (!detail.empty()) return std::string(op) + ": " + detail;
+    return std::string(op) + " gagal";
+}
+
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += c;
+                }
+        }
+    }
+    return out;
+}
+
 void startPump() {
     if (g_pumpRunning.exchange(true)) return;
     g_pumpThread = std::thread([] {
@@ -382,7 +413,7 @@ Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) {
             g_authState = "code_ready";
         } else {
             g_authState = "error";
-            g_authError = "Authorize gagal";
+            g_authError = describeError("Authorize", result);
         }
     });
     return JNI_TRUE;
@@ -397,7 +428,8 @@ Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
         state = g_authState;
         error = g_authError;
     }
-    std::string json = "{\"state\":\"" + state + "\",\"error\":\"" + error +
+    std::string json = "{\"state\":\"" + jsonEscape(state) +
+                       "\",\"error\":\"" + jsonEscape(error) +
                        "\",\"status\":\"" + statusToString(g_statusCode.load()) + "\"}";
     return stdToJstring(env, json);
 }
@@ -421,7 +453,7 @@ Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
             std::lock_guard<std::mutex> lock(g_authMutex);
             if (!result.Successful()) {
                 g_authState = "error";
-                g_authError = "GetToken gagal";
+                g_authError = describeError("GetToken", result);
                 return;
             }
             // Token disimpan sementara di sini dan diambil SEKALI oleh
@@ -469,7 +501,7 @@ Java_id_mypresence_app_DiscordNative_nativeRefreshToken(JNIEnv* env, jclass, jst
             std::lock_guard<std::mutex> lock(g_authMutex);
             if (!result.Successful()) {
                 g_authState = "error";
-                g_authError = "RefreshToken gagal";
+                g_authError = describeError("RefreshToken", result);
                 return;
             }
             g_lastAccessToken = accessToken;
@@ -498,7 +530,7 @@ Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv* env, jclass, jst
             } else {
                 std::lock_guard<std::mutex> lock(g_authMutex);
                 g_authState = "error";
-                g_authError = "UpdateToken gagal";
+                g_authError = describeError("UpdateToken", result);
             }
         });
     return JNI_TRUE;

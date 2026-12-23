@@ -125,7 +125,7 @@ pengaturan/token ikut hilang. Ikuti ini **sekali**, dari HP:
    ```sh
    pkg update && pkg install openjdk -y
    keytool -genkeypair -v -keystore ~/mypresence-release.jks \
-     -alias mypresence -keyalg RSA -keysize 2049 -validity 10000
+     -alias mypresence -keyalg RSA -keysize 2048 -validity 10000
    ```
 
    Catat **store password** dan **key password** yang kamu ketik.
@@ -142,6 +142,8 @@ yang bisa menandatangani update** dengan key yang sama lagi.
 
 ```sh
 base64 -w0 ~/mypresence-release.jks > ~/mypresence-release.b64
+# Bila Termux tidak punya flag -w0:
+# base64 ~/mypresence-release.jks | tr -d '\n' > ~/mypresence-release.b64
 ```
 
 Buka file `.b64` di Termux (`nano ~/mypresence-release.b64`), salin

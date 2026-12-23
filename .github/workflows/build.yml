@@ -205,6 +205,36 @@ jobs:
           unzip -tq android/app/libs/discord_partner_sdk.aar >/dev/null
           echo "Struktur AAR (ringkasan):"
           unzip -l android/app/libs/discord_partner_sdk.aar | grep -iE 'discordpp|libs/.*\.jar' | head -20 || true
+          # Diagnostik: simpan manifest AAR dan tanda tangan API discordpp.h
+          # ke file, lalu langkah diagnostik menyertakannya di issue #2
+          # bila build gagal — agar kode dicek terhadap header ASLI.
+          python3 - <<'PY'
+          import re, zipfile
+          with zipfile.ZipFile('android/app/libs/discord_partner_sdk.aar') as a:
+              names = a.namelist()
+              if 'AndroidManifest.xml' in names:
+                  open('aar-manifest.xml', 'wb').write(a.read('AndroidManifest.xml'))
+                  print('aar-manifest.xml disimpan.')
+              hdr = next((n for n in names if n.endswith('discordpp.h')), None)
+              if not hdr:
+                  print('discordpp.h tidak ditemukan di AAR.')
+                  raise SystemExit(0)
+              text = a.read(hdr).decode('utf-8', 'replace')
+              print(f'Header ditemukan: {hdr} ({len(text)} karakter)')
+              patterns = [
+                  r'class\s+(Client|Activity|ActivityAssets|ActivityTimestamps|ActivityButton|AuthorizationArgs|ClientResult|AuthorizationCodeVerifier)\b',
+                  r'\b(SetApplicationId|UpdateRichPresence|ClearRichPresence|Connect|Disconnect|GetDefaultPresenceScopes|CreateAuthorizationCodeVerifier|Authorize|GetToken|RefreshToken|UpdateToken|SetStatusChangedCallback|SetTokenExpirationCallback|RunCallbacks|SetType|SetName|SetDetails|SetState|SetAssets|SetTimestamps|AddButton|SetLargeImage|SetLargeText|SetSmallImage|SetSmallText|SetLargeUrl|SetSmallUrl|SetStart|SetEnd|SetLabel|SetUrl|SetClientId|SetScopes|SetCodeChallenge|Successful|Error|Verifier|Challenge|Disconnect|Connect)\s*\(',
+                  r'enum\s+class\s+(Status|ActivityTypes|AuthorizationTokenType)\b',
+                  r'(OnStatusChanged|TokenExpirationCallback|TokenExchangeCallback)\b',
+              ]
+              out = []
+              for i, line in enumerate(text.splitlines(), 1):
+                  if any(re.search(p, line) for p in patterns):
+                      out.append(f'{i}: {line.rstrip()}')
+              open('sdk-headers.txt', 'w', encoding='utf-8').write('\n'.join(out))
+              print(f'sdk-headers.txt: {len(out)} baris tanda tangan API.')
+          PY
+          ls -lh aar-manifest.xml sdk-headers.txt 2>/dev/null || true
 
       - name: Siapkan keystore release dari Secrets (bila ada)
         env:
@@ -220,10 +250,12 @@ jobs:
             exit 0
           fi
           echo "Menyiapkan keystore release (nilai secret tidak dicetak)..."
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/mypresence-release.jks
+          # .jks ditaruh di android/app/ karena Gradle file() di
+          # app/build.gradle.kts menyelesaikannya relatif ke modul app.
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/mypresence-release.jks
           printf 'storeFile=mypresence-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
-          echo "Keystore siap: $(du -h android/mypresence-release.jks | cut -f1)"
+          echo "Keystore siap: $(du -h android/app/mypresence-release.jks | cut -f1)"
           # keystore & key.properties di-gitignore; hapus setelah build.
           echo "KEYSTORE_READY=true" >> "$GITHUB_ENV"
 
@@ -281,7 +313,26 @@ jobs:
             echo '```'
             tail -n 120 build.log
             echo '```'
+            if [ -f aar-manifest.xml ]; then
+              echo ""
+              echo "### AndroidManifest.xml dari AAR"
+              echo '```xml'
+              cat aar-manifest.xml
+              echo '```'
+            fi
+            if [ -f sdk-headers.txt ]; then
+              echo ""
+              echo "### Tanda tangan API discordpp.h (dari AAR)"
+              echo '```cpp'
+              cat sdk-headers.txt
+              echo '```'
+            fi
           } > diag-comment.md
+          # Batasi 60 KB agar komentar tidak ditolak GitHub.
+          if [ "$(wc -c < diag-comment.md)" -gt 60000 ]; then
+            head -c 60000 diag-comment.md > diag-comment.trim && mv diag-comment.trim diag-comment.md
+            echo "...(dipangkas di 60 KB)..." >> diag-comment.md
+          fi
           # Cadangan: tampilkan juga di ringkasan job.
           cat diag-comment.md >> "$GITHUB_STEP_SUMMARY" || true
           python3 - <<'PY'

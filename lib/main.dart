@@ -60,11 +60,13 @@ class _RootState extends State<_Root> {
       AccountScreen(store: _store),
     ];
     return Scaffold(
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 150),
-        child: KeyedSubtree(
-          key: ValueKey(_index),
-          child: pages[_index],
+      body: SafeArea(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 150),
+          child: KeyedSubtree(
+            key: ValueKey(_index),
+            child: pages[_index],
+          ),
         ),
       ),
       bottomNavigationBar: NavigationBar(
