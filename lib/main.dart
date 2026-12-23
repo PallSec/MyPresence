@@ -52,19 +52,20 @@ class _RootState extends State<_Root> {
     });
   }
 
+  double _lastPixels = 0;
+
   void _onScrollNotification(ScrollNotification notification) {
     if (notification is ScrollUpdateNotification &&
         notification.metrics.axis == Axis.vertical) {
-      if (notification.scrollDirection == ScrollDirection.forward &&
-          notification.metrics.pixels > 140 &&
-          !_navShrunk) {
+      final pixels = notification.metrics.pixels;
+      if (pixels > _lastPixels + 2 && pixels > 140 && !_navShrunk) {
         setState(() => _navShrunk = true);
-      } else if (notification.scrollDirection == ScrollDirection.reverse &&
-          notification.metrics.pixels < 60 &&
-          _navShrunk) {
+      } else if (pixels < _lastPixels - 2 && pixels < 60 && _navShrunk) {
         setState(() => _navShrunk = false);
       }
+      _lastPixels = pixels;
     }
+    return false;
   }
 
   Future<void> _onDestinationSelected(int i) async {

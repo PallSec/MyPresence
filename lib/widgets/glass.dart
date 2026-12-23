@@ -265,7 +265,7 @@ class GlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveBlur = reduced ? 6 : blur;
+    final effectiveBlur = reduced ? 6.0 : blur;
     final tint = accent ?? Colors.white;
     final Widget card = Container(
       decoration: BoxDecoration(
