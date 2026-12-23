@@ -463,15 +463,79 @@ jobs:
           name: mypresence-apk-${{ github.event.inputs.mode || 'full' }}
           path: apk
 
-      - name: Jalankan smoke test di emulator x86_64
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot
-          script: bash scripts/emulator_smoke.sh
+          distribution: temurin
+          java-version: '17'
+
+      - name: Pasang emulator dan system image x86_64
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Menggunakan sdkmanager bawaan: $ANDROID_HOME"
+          else
+            ANDROID_HOME="${ANDROID_HOME:-${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Android/sdk}"
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd /tmp
+            curl -fsSL --retry 3 -o cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip
+            unzip -q -o cmdline-tools.zip
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$ANDROID_HOME" \
+            "emulator" "platform-tools" "platforms;android-34" \
+            "system-images;android-34;google_apis;x86_64"
+          test -x "$ANDROID_HOME/emulator/emulator" || { echo "::error::emulator tidak terpasang"; exit 1; }
+          test -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" || { echo "::error::system image x86_64 tidak terpasang"; exit 1; }
+
+      - name: Buat AVD dan jalankan emulator
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          yes | avdmanager create avd -n mypresence \
+            -k "system-images;android-34;google_apis;x86_64" -d pixel_6 \
+            --force >/dev/null 2>&1 || avdmanager create avd -n mypresence \
+            -k "system-images;android-34;google_apis;x86_64" --force
+          nohup emulator -avd mypresence -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader > emulator-boot.log 2>&1 &
+          echo $! > emulator.pid
+          echo "Emulator PID: $(cat emulator.pid)"
+          adb wait-for-device
+          for i in $(seq 1 48); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
+              echo "Emulator boot selesai setelah $((i * 5)) detik."
+              break
+            fi
+            echo "Menunggu boot... ($i/48)"
+            sleep 5
+          done
+          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null || true)" != "1" ]; then
+            echo "::error::Emulator tidak boot dalam 240 detik."
+            tail -n 60 emulator-boot.log || true
+            exit 1
+          fi
+          adb devices -l
+
+      - name: Jalankan smoke test di emulator x86_64
+        run: bash scripts/emulator_smoke.sh
+
+      - name: Matikan emulator
+        if: always()
+        run: |
+          if [ -f emulator.pid ]; then
+            kill "$(cat emulator.pid)" 2>/dev/null || true
+            sleep 2
+            kill -9 "$(cat emulator.pid)" 2>/dev/null || true
+          fi
+          adb kill-server 2>/dev/null || true
 
       - name: Unggah logcat emulator
         if: always()
@@ -498,10 +562,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f emulator-logcat-filtered.txt ]; then
-            echo "Logcat tidak ada; lewati."
+          if [ ! -f emulator-logcat-filtered.txt ] && [ ! -f emulator-boot.log ]; then
+            echo "Logcat dan log boot tidak ada; lewati."
             exit 0
           fi
+          touch emulator-logcat-filtered.txt
           {
             echo "### Logcat emulator: run ${{ github.run_number }} (x86_64, API 34)"
             echo ""
@@ -513,6 +578,13 @@ jobs:
               echo "### Temuan crash / Flutter exception"
               echo '```'
               grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt | head -20
+              echo '```'
+            fi
+            if [ -f emulator-boot.log ]; then
+              echo ""
+              echo "### Ekor log boot emulator"
+              echo '```'
+              tail -n 40 emulator-boot.log
               echo '```'
             fi
           } > emulator-comment.md
