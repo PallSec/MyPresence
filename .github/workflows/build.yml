@@ -310,6 +310,7 @@ jobs:
           with urllib.request.urlopen(req) as resp:
               print("HTTP", resp.status)
           PY
+          fi
 
       - name: Build APK (release bila keystore tersedia, debug bila tidak)
         run: |
