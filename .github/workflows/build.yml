@@ -551,7 +551,9 @@ jobs:
           adb devices -l
 
       - name: Jalankan smoke test di emulator x86_64
-        run: bash scripts/emulator_smoke.sh
+        run: |
+          set -o pipefail
+          bash scripts/emulator_smoke.sh 2>&1 | tee smoke-output.log
 
       - name: Matikan emulator
         if: always()
@@ -625,6 +627,13 @@ jobs:
               echo "### Ekor emulator-step.log"
               echo '```'
               tail -n 60 emulator-step.log
+              echo '```'
+            fi
+            if [ -f smoke-output.log ]; then
+              echo ""
+              echo "### Output smoke test"
+              echo '```'
+              tail -n 80 smoke-output.log
               echo '```'
             fi
           } > emulator-comment.md
