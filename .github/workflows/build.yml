@@ -238,15 +238,25 @@ jobs:
 
       - name: Build APK (release bila keystore tersedia, debug bila tidak)
         run: |
+          set -o pipefail
           if [ "${KEYSTORE_READY:-}" = "true" ]; then
             echo "Build release dengan keystore tetap..."
-            flutter build apk --release
+            flutter build apk --release 2>&1 | tee build.log
             cp build/app/outputs/flutter-apk/app-release.apk dist.apk
           else
             echo "Build debug (keystore release belum dikonfigurasi)..."
-            flutter build apk --debug
+            flutter build apk --debug 2>&1 | tee build.log
             cp build/app/outputs/flutter-apk/app-debug.apk dist.apk
           fi
+
+      - name: Unggah log build (diagnostik)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Siapkan artifact
         run: |
