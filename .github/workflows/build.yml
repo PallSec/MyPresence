@@ -78,16 +78,25 @@ jobs:
 
       - name: Pasang Android SDK, NDK, dan CMake
         run: |
-          set -euo pipefail
-          # Instalasi cmdline-tools manual (tanpa action pihak ketiga).
+          set -uo pipefail
+          # ANDROID_HOME mungkin belum diatur pada runner; berikan
+          # nilai default dan teruskan ke langkah berikutnya.
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            ANDROID_HOME="$RUNNER_TOOL_CACHE/Android/sdk"
+          fi
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME JAVA_HOME=${JAVA_HOME:-}"
           mkdir -p "$ANDROID_HOME/cmdline-tools"
           cd /tmp
           curl -fsSL -o cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076766_latest.zip
-          unzip -q cmdline-tools.zip
+          unzip -q -o cmdline-tools.zip
           mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
           mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager --version || true
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager \
             "platform-tools" \
@@ -95,6 +104,7 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;28.2.13676358" \
             "cmake;3.22.1"
+          ls -l "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk" 2>/dev/null || true
 
       - name: Setup Flutter (stable)
         uses: subosito/flutter-action@v2
