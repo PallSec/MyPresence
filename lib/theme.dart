@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
-/// Tema gelap ala Discord: latar #1E1F22 / #313338, aksen blurple #5865F2.
+/// Tema gelap ala Discord dengan lapisan "Liquid Glass": latar dasar
+/// sangat gelap, gradasi ungu/biru/pink bergerak, dan permukaan kaca
+/// semi-transparan. Font Inter (gratis) sebagai sans humanis modern;
+/// gagal unduh -> fallback ke font sistem.
 class DiscordTheme {
   static const blurple = Color(0xFF5865F2);
   static const blurpleHover = Color(0xFF4752C4);
@@ -13,6 +17,19 @@ class DiscordTheme {
   static const green = Color(0xFF23A559);
   static const red = Color(0xFFED4245);
   static const yellow = Color(0xFFFEE75C);
+
+  // --- Token kaca ---
+  static const glassBase = Color(0xFF0B0B12);
+  static const glassFill = Color(0xFFFFFFFF); // dipakai dengan alpha
+  static const glassBorder = Color(0xFFFFFFFF);
+  static const glassPurple = Color(0xFF7C3AED);
+  static const glassBlue = Color(0xFF2563EB);
+  static const glassPink = Color(0xFFEC4899);
+  static const primaryGradient = <Color>[
+    Color(0xFF7C6CFF),
+    Color(0xFF4F46E5),
+    Color(0xFF2563EB),
+  ];
 
   static ThemeData get dark {
     final scheme = ColorScheme.fromSeed(
@@ -30,7 +47,9 @@ class DiscordTheme {
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      scaffoldBackgroundColor: background,
+      scaffoldBackgroundColor: glassBase,
+      fontFamily: GoogleFonts.inter().fontFamily,
+      fontFamilyFallback: const ['Roboto', 'sans-serif'],
       cardColor: surface,
       dialogBackgroundColor: surface,
       dividerColor: Colors.white.withValues(alpha: 0.08),

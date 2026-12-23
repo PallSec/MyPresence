@@ -6,12 +6,13 @@ import '../models/app_config.dart';
 import '../services/presence_store.dart';
 import 'account_screen.dart';
 import '../theme.dart';
+import '../widgets/glass.dart';
 import '../widgets/presence_preview.dart';
 
 /// Beranda — juga pusat pengujian Tahap 1:
 /// satu tombol yang menerbitkan "Playing Test" lewat Discord Social SDK,
 /// plus pemilih tipe (Playing / Listening / Watching / Competing) agar
-/// dapat diuji di perangkat nyata. Tidak ada login yang diminta.
+/// dapat diuji di perangkat nyata. Login wajib sebelum diterbitkan.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.store});
   final PresenceStore store;
@@ -107,162 +108,179 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final reduced = store.reduceEffects;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: [
+        // Judul besar ala iOS.
         const Text(
-          'MyPresence',
-          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+          'Beranda',
+          style: TextStyle(
+            fontSize: 34,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+          ),
         ),
         const SizedBox(height: 4),
         const Text(
           'Tampilkan aplikasi yang sedang dibuka sebagai Discord Rich Presence. '
           'Login Discord (OAuth2 PKCE) dulu, lalu presence dikirim ke Discord.',
-          style: TextStyle(color: DiscordTheme.textMuted),
+          style: TextStyle(color: DiscordTheme.textMuted, fontSize: 15),
         ),
-        const SizedBox(height: 16),
-        _StatusCard(store: store),
+        const SizedBox(height: 20),
+        _StatusCard(store: store, reduced: reduced),
         const SizedBox(height: 16),
         if (!store.hasToken)
-          Card(
-            color: DiscordTheme.yellow.withValues(alpha: 0.12),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  const Icon(Icons.lock_outline, color: DiscordTheme.yellow),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Text(
-                      'Belum login. Hubungkan akun Discord (OAuth2 PKCE) '
-                      'sebelum tombol uji dan deteksi otomatis bekerja.',
+          GlassCard(
+            reduced: reduced,
+            accent: DiscordTheme.yellow,
+            child: Row(
+              children: [
+                const Icon(Icons.lock_outline, color: DiscordTheme.yellow),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    'Belum login. Hubungkan akun Discord (OAuth2 PKCE) '
+                    'sebelum tombol uji dan deteksi otomatis bekerja.',
+                  ),
+                ),
+                GlassButton(
+                  label: 'Masuk',
+                  onPressed: () => _goToAccount(context),
+                  reduced: reduced,
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 16),
+        GlassCard(
+          reduced: reduced,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Uji Tahap 1',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Pilih tipe, lalu tekan tombol uji. Status akan muncul di '
+                'Discord selama aplikasi Discord terpasang dan masuk. '
+                'Coba minimize aplikasi ini setelah status muncul.',
+                style: TextStyle(color: DiscordTheme.textMuted),
+              ),
+              const SizedBox(height: 14),
+              GlassSegmentedControl(
+                options: PresenceType.values.map((t) => t.label).toList(),
+                selectedIndex: PresenceType.values.indexOf(_testType),
+                onChanged: (i) =>
+                    setState(() => _testType = PresenceType.values[i]),
+                reduced: reduced,
+              ),
+              const SizedBox(height: 14),
+              PresencePreview(payload: _testPayload()),
+              const SizedBox(height: 14),
+              GlassButton(
+                label: 'Uji: ${_testType.label} Test',
+                icon: Icons.play_arrow,
+                primary: true,
+                onPressed: _busy ? null : _runTest,
+                reduced: reduced,
+              ),
+              const SizedBox(height: 10),
+              GlassButton(
+                label: 'Hapus Status',
+                icon: Icons.clear,
+                onPressed: _busy ? null : _clear,
+                reduced: reduced,
+              ),
+              if (_lastResult != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    _lastResult!,
+                    style: TextStyle(
+                      color: _lastResult!.startsWith('Terkirim')
+                          ? DiscordTheme.green
+                          : DiscordTheme.textMuted,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => _goToAccount(context),
-                    child: const Text('Masuk'),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        GlassCard(
+          reduced: reduced,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Foreground service',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Service native mendeteksi aplikasi yang dibuka dan mengganti '
+                'status secara otomatis, bahkan saat aplikasi diminimize.',
+                style: TextStyle(color: DiscordTheme.textMuted),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Aktifkan deteksi otomatis'),
+                        const SizedBox(height: 2),
+                        Text(
+                          store.serviceRunning
+                              ? 'Berjalan — status terakhir: ${store.lastPublishedPackage.isEmpty ? '—' : store.lastPublishedPackage}'
+                              : 'Berhenti',
+                          style: const TextStyle(
+                            color: DiscordTheme.textMuted,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  GlassSwitch(
+                    value: store.serviceRunning,
+                    onChanged: _toggleService,
+                    reduced: reduced,
                   ),
                 ],
               ),
-            ),
-          ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Uji Tahap 1',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Pilih tipe, lalu tekan tombol uji. Status akan muncul di '
-                  'Discord selama aplikasi Discord terpasang dan masuk. '
-                  'Coba minimize aplikasi ini setelah status muncul.',
-                  style: TextStyle(color: DiscordTheme.textMuted),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  children: PresenceType.values.map((type) {
-                    final selected = type == _testType;
-                    return ChoiceChip(
-                      label: Text(type.label),
-                      selected: selected,
-                      onSelected: (_) => setState(() => _testType = type),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-                PresencePreview(payload: _testPayload()),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _runTest,
-                  icon: const Icon(Icons.play_arrow),
-                  label: Text('Uji: ${_testType.label} Test'),
-                ),
+              if (store.serviceError.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _clear,
-                  icon: const Icon(Icons.clear),
-                  label: const Text('Hapus Status'),
+                Text(
+                  store.serviceError,
+                  style: const TextStyle(color: DiscordTheme.red),
                 ),
-                if (_lastResult != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(
-                      _lastResult!,
-                      style: TextStyle(
-                        color: _lastResult!.startsWith('Terkirim')
-                            ? DiscordTheme.green
-                            : DiscordTheme.textMuted,
-                      ),
-                    ),
-                  ),
               ],
-            ),
+            ],
           ),
         ),
         const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Foreground service',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Service native mendeteksi aplikasi yang dibuka dan mengganti '
-                  'status secara otomatis, bahkan saat aplikasi diminimize.',
-                  style: TextStyle(color: DiscordTheme.textMuted),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Aktifkan deteksi otomatis'),
-                  subtitle: Text(
-                    store.serviceRunning
-                        ? 'Berjalan — status terakhir: ${store.lastPublishedPackage.isEmpty ? '—' : store.lastPublishedPackage}'
-                        : 'Berhenti',
-                  ),
-                  value: store.serviceRunning,
-                  onChanged: _toggleService,
-                ),
-                if (store.serviceError.isNotEmpty)
-                  Text(
-                    store.serviceError,
-                    style: const TextStyle(color: DiscordTheme.red),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Cara kerja singkat',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  '1. Beri izin Akses penggunaan di halaman Izin.\n'
-                  '2. Aktifkan aplikasi di tab Aplikasi (default semua mati).\n'
-                  '3. Mulai service di atas, lalu buka aplikasi yang diaktifkan.\n'
-                  '4. Status muncul di Discord dan hilang saat kembali ke layar utama.',
-                ),
-              ],
-            ),
+        GlassCard(
+          reduced: reduced,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: const [
+              Text(
+                'Cara kerja singkat',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              SizedBox(height: 8),
+              Text(
+                '1. Beri izin Akses penggunaan di halaman Izin.\n'
+                '2. Aktifkan aplikasi di tab Aplikasi (default semua mati).\n'
+                '3. Mulai service di atas, lalu buka aplikasi yang diaktifkan.\n'
+                '4. Status muncul di Discord dan hilang saat kembali ke layar utama.',
+              ),
+            ],
           ),
         ),
       ],
@@ -271,8 +289,9 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _StatusCard extends StatelessWidget {
-  const _StatusCard({required this.store});
+  const _StatusCard({required this.store, required this.reduced});
   final PresenceStore store;
+  final bool reduced;
 
   @override
   Widget build(BuildContext context) {
@@ -286,44 +305,42 @@ class _StatusCard extends StatelessWidget {
       ('Penghemat baterai', store.batteryIgnored ? 'Dikecualikan' : 'Belum dikecualikan'),
       ('Service', store.serviceRunning ? 'Berjalan' : 'Berhenti'),
     ];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Status koneksi',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-            ),
-            const SizedBox(height: 10),
-            for (final (label, value) in rows)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(label)),
-                    Flexible(
-                      child: Text(
-                        value,
-                        textAlign: TextAlign.end,
-                        style: const TextStyle(color: DiscordTheme.textMuted),
-                      ),
+    return GlassCard(
+      reduced: reduced,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Status koneksi',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+          ),
+          const SizedBox(height: 10),
+          for (final (label, value) in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  Expanded(child: Text(label)),
+                  Flexible(
+                    child: Text(
+                      value,
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(color: DiscordTheme.textMuted),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            if (!store.sdkAvailable)
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text(
-                  'Build preview tidak mengirim apa pun ke Discord. '
-                  'Jalankan workflow mode `full` agar SDK diunduh dari release tag `sdk`.',
-                  style: TextStyle(color: DiscordTheme.yellow),
-                ),
+            ),
+          if (!store.sdkAvailable)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: Text(
+                'Build preview tidak mengirim apa pun ke Discord. '
+                'Jalankan workflow mode `full` agar SDK diunduh dari release tag `sdk`.',
+                style: TextStyle(color: DiscordTheme.yellow),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
