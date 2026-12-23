@@ -54,7 +54,7 @@ class _RootState extends State<_Root> {
 
   double _lastPixels = 0;
 
-  void _onScrollNotification(ScrollNotification notification) {
+  bool _onScrollNotification(ScrollNotification notification) {
     if (notification is ScrollUpdateNotification &&
         notification.metrics.axis == Axis.vertical) {
       final pixels = notification.metrics.pixels;
