@@ -553,7 +553,18 @@ jobs:
       - name: Jalankan smoke test di emulator x86_64
         run: |
           set -o pipefail
-          bash scripts/emulator_smoke.sh 2>&1 | tee smoke-output.log
+          {
+            echo "== Diagnostik awal =="
+            pwd
+            ls -la
+            ls -lh apk/ dist/ 2>/dev/null || true
+            head -5 scripts/emulator_smoke.sh
+            which adb || echo "adb TIDAK ditemukan di PATH"
+            adb version || true
+            adb devices -l || true
+            echo "== Smoke test =="
+          } | tee -a smoke-output.log
+          bash -x scripts/emulator_smoke.sh 2>&1 | tee -a smoke-output.log
 
       - name: Matikan emulator
         if: always()
