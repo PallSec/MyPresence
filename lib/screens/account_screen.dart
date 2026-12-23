@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/presence_store.dart';
 import '../theme.dart';
+import '../widgets/glass.dart';
 
 /// Login Discord OAuth2 PKCE — wajib sebelum presence diterbitkan.
 /// Jalur resmi via Discord Social SDK, redirect
@@ -39,20 +41,12 @@ class _AccountScreenState extends State<AccountScreen> {
       _working = true;
       _message = null;
     });
-    final started = await store.beginAuth();
-    if (!started) {
-      // Tampilkan penyebab sebenarnya dari native bila ada.
-      final status = await store.authStatusJson();
-      final nativeError = status['error'] as String? ?? '';
-      final nativeStatus = status['status'] as String? ?? '';
+    final result = await store.beginAuth();
+    if (!result.ok) {
       if (mounted) {
         setState(() {
           _working = false;
-          _message = nativeError.isNotEmpty
-              ? 'Tidak bisa memulai login — $nativeError'
-              : 'Tidak bisa memulai login. Pastikan build FULL (SDK terpasang), '
-                  'Application ID terisi, dan Public Client aktif di Portal.'
-                  '${nativeStatus.isNotEmpty ? ' (status SDK: $nativeStatus)' : ''}';
+          _message = result.error ?? 'Tidak bisa memulai login.';
         });
       }
       return;
@@ -93,12 +87,37 @@ class _AccountScreenState extends State<AccountScreen> {
   Future<void> _logout() async {
     setState(() => _working = true);
     await store.logout();
-    if (mounted) {
-      setState(() {
-        _working = false;
-        _message = 'Akun diputuskan. Presence tanpa login tetap tersedia.';
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _working = false;
+      _message = 'Akun diputuskan. Presence tanpa login tetap tersedia.';
+    });
+  }
+
+  /// Salin logcat proses ini + status auth ke clipboard, untuk
+  /// dikirim ke pengembang saat login gagal. Log tidak berisi token.
+  Future<void> _copyLogs() async {
+    setState(() => _working = true);
+    final logs = await store.getLogs();
+    final status = await store.authStatusJson();
+    final report = StringBuffer()
+      ..writeln('MyPresence — laporan Akun')
+      ..writeln('Build: ${store.sdkAvailable ? 'FULL' : 'PREVIEW'}')
+      ..writeln('Application ID: ${store.discordAppId}')
+      ..writeln('Discord terpasang: ${store.discordInstalled}')
+      ..writeln('Internet: ${store.isOnline}')
+      ..writeln('setEngineActivity: ${store.engineActivitySet}')
+      ..writeln('Token tersimpan: ${store.hasToken}')
+      ..writeln('Status auth: $status')
+      ..writeln()
+      ..writeln('--- logcat (proses ini) ---')
+      ..writeln(logs.isEmpty ? '(logcat kosong / tidak tersedia)' : logs);
+    await Clipboard.setData(ClipboardData(text: report.toString()));
+    if (!mounted) return;
+    setState(() => _working = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Log disalin. Tempel (paste) untuk mengirimnya.')),
+    );
   }
 
   @override
@@ -165,6 +184,12 @@ class _AccountScreenState extends State<AccountScreen> {
                     icon: const Icon(Icons.link),
                     label: Text(_working ? 'Menunggu persetujuan Discord…' : 'Hubungkan dengan Discord'),
                   ),
+                const SizedBox(height: 12),
+                GlassButton(
+                  label: 'Salin log',
+                  icon: Icons.content_copy,
+                  onPressed: _working ? null : _copyLogs,
+                ),
                 if (_message != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
