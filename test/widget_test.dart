@@ -74,8 +74,10 @@ Future<void> pumpApp(WidgetTester tester, {required bool loggedIn}) async {
   }
 }
 
-Future<void> goToTab(WidgetTester tester, String label) async {
-  await tester.tap(find.text(label));
+/// Pindah tab lewat ikon nav bar (label teks hilang saat nav menyusut
+/// setelah digulir).
+Future<void> goToTab(WidgetTester tester, IconData icon) async {
+  await tester.tap(find.byIcon(icon));
   await tester.pump(const Duration(milliseconds: 400));
 }
 
@@ -101,23 +103,23 @@ void main() {
   testWidgets('Semua tab ter-render saat belum login', (tester) async {
     await pumpApp(tester, loggedIn: false);
 
-    await goToTab(tester, 'Aplikasi');
+    await goToTab(tester, Icons.apps_outlined);
     expect(find.text('Cari aplikasi…'), findsOneWidget);
 
-    await goToTab(tester, 'Pengaturan');
+    await goToTab(tester, Icons.settings_outlined);
     // 'Pengaturan' muncul 2x: header layar + label nav bar.
     expect(find.text('Pengaturan'), findsWidgets);
     expect(find.text('Kurangi efek'), findsOneWidget);
 
-    await goToTab(tester, 'Izin');
+    await goToTab(tester, Icons.vpn_key_outlined);
     expect(find.text('1. Akses penggunaan'), findsOneWidget);
 
-    await goToTab(tester, 'Akun');
+    await goToTab(tester, Icons.account_circle_outlined);
     expect(find.text('Akun Discord'), findsOneWidget);
     expect(find.text('Status: belum terhubung.'), findsOneWidget);
     expect(find.text('Salin log'), findsOneWidget);
 
-    await goToTab(tester, 'Beranda');
+    await goToTab(tester, Icons.home_outlined);
     expect(find.text('Beranda'), findsWidgets);
   });
 
@@ -131,17 +133,12 @@ void main() {
     );
     expect(find.text('Uji: Playing Test'), findsOneWidget);
 
-    // Gulir ke atas lagi: nav bar menyusut (label hilang) saat
-    // digulir ke bawah.
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, 600));
-    await tester.pump(const Duration(milliseconds: 200));
-
-    await goToTab(tester, 'Akun');
+    await goToTab(tester, Icons.account_circle_outlined);
     expect(find.text('Status: terhubung (token tersimpan aman di perangkat).'),
         findsOneWidget);
     expect(find.text('Salin log'), findsOneWidget);
 
-    await goToTab(tester, 'Beranda');
+    await goToTab(tester, Icons.home_outlined);
     expect(find.text('Beranda'), findsWidgets);
   });
 
