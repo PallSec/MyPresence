@@ -265,22 +265,39 @@ jobs:
           retention-days: 7
 
       - name: Kirim ekor log ke issue #2 (diagnostik sementara)
-        if: failure() && always()
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f build.log ]; then
-            {
-              echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
-              echo ""
-              echo '```'
-              tail -n 60 build.log
-              echo '```'
-            } > diag-comment.md
-            gh issue comment 2 --body-file diag-comment.md || true
-          else
-            echo "build.log tidak ada, tidak ada yang dikirim."
+          if [ ! -f build.log ]; then
+            echo "build.log tidak ada; lewati."
+            exit 0
           fi
+          {
+            echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
+            echo ""
+            echo '```'
+            tail -n 60 build.log
+            echo '```'
+          } > diag-comment.md
+          # Cadangan: tampilkan juga di ringkasan job.
+          cat diag-comment.md >> "$GITHUB_STEP_SUMMARY" || true
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("diag-comment.md", encoding="utf-8").read()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/PallSec/MyPresence/issues/2/comments",
+              data=json.dumps({"body": body}).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("HTTP", resp.status)
+          PY
 
       - name: Diagnostik setelah kegagalan build
         if: failure()
