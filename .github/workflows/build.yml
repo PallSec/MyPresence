@@ -299,7 +299,7 @@ jobs:
           retention-days: 7
 
       - name: Kirim ekor log ke issue #2 (diagnostik sementara)
-        if: always()
+        if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
