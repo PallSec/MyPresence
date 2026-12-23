@@ -14,6 +14,8 @@
 // build release memakai keystore tetap sehingga APK baru bisa
 // meng-upgrade instalasi lama tanpa uninstall. Tanpa file itu,
 // release memakai debug signing (hanya untuk pengujian).
+import java.util.Properties
+
 val keystorePropertiesFile = file("../key.properties")
 val keystoreProperties = Properties()
 var hasReleaseKeystore = false
