@@ -227,7 +227,7 @@ class _LargeImage extends StatelessWidget {
                     ? Image.network(
                         payload.smallImage,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(
+                        errorBuilder: (_, __, ___) => const Icon(
                           Icons.apps,
                           size: 18,
                           color: Colors.white70,

@@ -220,6 +220,8 @@ class PresenceStore extends ChangeNotifier {
 
   Future<bool> beginAuth() => _discord.beginAuth();
 
+  Future<bool> exchangeAuth() => _discord.exchangeAuth();
+
   Future<Map<String, dynamic>> authStatusJson() => _discord.authStatusJson();
 
   Future<void> _storeTokens(Map<String, dynamic> tokens) async {

@@ -279,7 +279,7 @@ jobs:
             echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
             echo ""
             echo '```'
-            tail -n 60 build.log
+            tail -n 120 build.log
             echo '```'
           } > diag-comment.md
           # Cadangan: tampilkan juga di ringkasan job.
