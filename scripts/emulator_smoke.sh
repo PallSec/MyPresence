@@ -26,17 +26,33 @@ mkdir -p "$OUT_DIR"
 echo "APK: $APK_PATH"
 echo "OUT_DIR: $OUT_DIR"
 
+# Kumpulkan logcat + screenshot kegagalan apa pun jalurnya, karena
+# setelah emulator berhenti adb tidak lagi tersedia untuk job lanjutan.
+collect_on_exit() {
+  local rc=$?
+  adb logcat -d > "$LOG_FILE" 2>/dev/null || true
+  grep -iE 'MyPresence|Flutter|FATAL|EXCEPTION|AndroidRuntime' "$LOG_FILE" > "${LOG_FILE%.txt}-filtered.txt" 2>/dev/null || true
+  adb exec-out screencap -p > "$OUT_DIR/99-final.png" 2>/dev/null || true
+  echo "collect_on_exit: rc=$rc, logcat=$LOG_FILE, screenshots: $(ls "$OUT_DIR" 2>/dev/null | tr '\n' ' ')"
+}
+trap collect_on_exit EXIT
+
+adb version
+adb devices -l
 adb wait-for-device
+echo "sys.boot_completed=$(adb shell getprop sys.boot_completed)"
 adb shell getprop sys.boot_completed | grep -q '^1$' || {
   echo "Emulator belum boot selesai."; exit 1; }
 
 echo "Menginstal APK..."
 adb install -r -g "$APK_PATH"
+adb shell pm list packages | grep mypresence || echo "::warning::Paket tidak terlihat setelah instal."
 adb logcat -c
 
 echo "Menjalankan aplikasi..."
-adb shell am start -n "$MAIN" >/dev/null
+adb shell am start -n "$MAIN"
 sleep 5
+adb shell dumpsys activity activities 2>/dev/null | grep -m1 'mResumedActivity\|topResumedActivity' || true
 
 shot() {
   local name="$1"
