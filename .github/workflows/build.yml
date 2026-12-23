@@ -510,7 +510,7 @@ jobs:
             -k "system-images;android-34;google_apis;x86_64" --force >> avd-create.log 2>&1
           cat avd-create.log
           avdmanager list avd || true
-          test -d "$HOME/.android/avd/mypresence.avd" || { echo "::error::AVD mypresence tidak dibuat"; exit 1; }
+          avdmanager list avd | grep -q 'Name: mypresence' || { echo "::error::AVD mypresence tidak dibuat"; exit 1; }
           nohup emulator -avd mypresence -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader > emulator-boot.log 2>&1 &
           echo $! > emulator.pid
