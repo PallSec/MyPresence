@@ -188,7 +188,7 @@ hasil tes/log dari HP. Status di bawah diperbarui setiap tahap.
 
 | Tahap | Isi | Status |
 |-------|-----|--------|
-| 1 | Build full + login PKCE + tombol “Playing Test” muncul di Discord | 🔧 Sedang dikerjakan (kode selesai, belum diuji di HP/CI) |
+| 1 | Build full + login PKCE + tombol “Playing Test” muncul di Discord | 🔧 Build **preview** lolos CI (run 51281900295); build **full** menunggu Secret `DISCORD_APP_ID` diisi, lalu uji di HP |
 | 2 | Tes minimize + tipe selain Playing | ⏳ Menunggu Tahap 1 |
 | 3 | Deteksi otomatis (service, timer, hemat baterai) | ⏳ Menunggu Tahap 2 |
 | 4 | Mode custom penuh | ⏳ Menunggu Tahap 3 |
@@ -211,11 +211,20 @@ yang muncul di aplikasi. Periksa urutan: SDK terpasang? →
 Application ID terisi? → internet? → Discord terpasang? → sudah
 login? Semua ditampilkan di kartu “Status koneksi” Beranda.
 
-**Belum diuji**: build CI mode full, login PKCE di perangkat nyata,
-dan publikasi presence. SDK tidak bisa diunduh di lingkungan
-pengembangan ini (host release-assets diblokir), sehingga kecocokan
-header diverifikasi terhadap referensi `discordpp.h` resmi yang
-terpublikasi, bukan header dari ZIP 1.11.25943 itu sendiri.
+**Belum diuji**: build CI mode full (SDK belum pernah diunduh di CI —
+`gh release download` tag `sdk` belum dijalankan), login PKCE di
+perangkat nyata, dan publikasi presence. SDK tidak bisa diunduh di
+lingkungan pengembangan ini (host release-assets diblokir), sehingga
+kecocokan header diverifikasi terhadap referensi `discordpp.h` resmi
+yang terpublikasi, bukan header dari ZIP 1.11.25943 itu sendiri.
+
+**Yang sudah terbukti di CI**: build preview (stub native, tanpa AAR)
+berhasil end-to-end — `flutter analyze`, `flutter test`, dan
+`flutter build apk --debug` lolos, artifact `mypresence-apk-preview`
+(±79 MB) terunggah. Ini membuktikan pipeline, wrapper Gradle, instalasi
+SDK Android/NDK/CMake, dan seluruh kode Dart/Kotlin/C++ stub bisa
+dikompilasi. Jalan terakhir yang dibuktikan adalah kompilasi bridge
+FULL terhadap header SDK asli.
 
 ---
 
