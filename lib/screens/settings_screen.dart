@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/channels.dart';
 import '../services/presence_store.dart';
 import '../theme.dart';
 
