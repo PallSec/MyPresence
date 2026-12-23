@@ -18,6 +18,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.registerForActivityResult
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -36,8 +37,10 @@ import java.util.Locale
  */
 class MainActivity : FlutterActivity() {
 
-    private val discordChannel = MethodChannel("id.mypresence.app/discord")
-    private val systemChannel = MethodChannel("id.mypresence.app/system")
+    // Dibuat di configureFlutterEngine karena MethodChannel kini
+    // membutuhkan BinaryMessenger dari FlutterEngine.
+    private lateinit var discordChannel: MethodChannel
+    private lateinit var systemChannel: MethodChannel
 
     private val native = DiscordNative()
 
@@ -84,6 +87,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        discordChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "id.mypresence.app/discord",
+        )
+        systemChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "id.mypresence.app/system",
+        )
         discordChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getInfo" -> result.success(
@@ -129,7 +140,11 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "isServiceRunning" -> result.success(
-                    ActivityManagerCompat.isServiceRunning(this, PresenceService::class.java)
+                    // Tidak memakai getRunningServices() (disembunyikan
+                    // di API 26+); service menulis statusnya sendiri
+                    // ke SharedPreferences.
+                    getSharedPreferences(PresenceService.PREFS_STATUS, MODE_PRIVATE)
+                        .getBoolean("running", false)
                 )
                 "getServiceStatus" -> {
                     val prefs = getSharedPreferences(PresenceService.PREFS_STATUS, MODE_PRIVATE)
@@ -291,7 +306,7 @@ class MainActivity : FlutterActivity() {
                 apps += mapOf(
                     "packageName" to info.packageName,
                     "label" to label,
-                    "isSystem" to pm.isSystemApp(info),
+                    "isSystem" to ((info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0),
                     "iconBase64" to (iconToBase64(info) ?: ""),
                 )
             }
@@ -333,7 +348,7 @@ class MainActivity : FlutterActivity() {
             val e = android.app.usage.UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(e)
-                if (e.type == android.app.usage.UsageEvents.Event.TYPE_ACTIVITY_RESUMED) {
+                if (e.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
                     last = e.packageName
                 }
             }

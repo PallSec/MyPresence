@@ -72,7 +72,7 @@ class PresenceService : Service() {
         handlerThread.quitSafely()
         native.clearPresence()
         native.shutdown()
-        writeStatus(running = false)
+        writeStatus()
         super.onDestroy()
     }
 
@@ -179,9 +179,9 @@ class PresenceService : Service() {
                 events.getNextEvent(e)
                 if (e.packageName.isNotBlank()) {
                     lastAny = e.packageName
-                    if (e.type == UsageEvents.Event.TYPE_ACTIVITY_RESUMED) {
-                        lastResumed = e.packageName
-                    }
+                if (e.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    lastResumed = e.packageName
+                }
                 }
             }
             if (lastResumed != null) return lastResumed
