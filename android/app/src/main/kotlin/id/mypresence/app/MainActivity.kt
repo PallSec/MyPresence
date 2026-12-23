@@ -1,0 +1,383 @@
+package id.mypresence.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
+import android.util.Base64
+import android.util.Log
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+
+/**
+ * MainActivity + MethodChannel.
+ *
+ * Channel:
+ *  - "id.mypresence.app/discord" : SDK native, service, OAuth PKCE opsional
+ *  - "id.mypresence.app/system"  : daftar aplikasi, izin, snapshot config,
+ *                                   ekspor/impor JSON (document picker)
+ *
+ * Tidak ada token Discord yang diminta di mana pun.
+ */
+class MainActivity : FlutterActivity() {
+
+    private val discordChannel = MethodChannel("id.mypresence.app/discord")
+    private val systemChannel = MethodChannel("id.mypresence.app/system")
+
+    private val native = DiscordNative()
+
+    private var pendingExportContent: String? = null
+
+    private val exportLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            val content = pendingExportContent
+            pendingExportContent = null
+            if (result.resultCode == Activity.RESULT_OK && uri != null && content != null) {
+                runCatching {
+                    contentResolver.openOutputStream(uri, "w")?.use { it.write(content.toByteArray()) }
+                }
+            }
+            // Hasil picker tidak dikembalikan via channel (fire-and-forget);
+            // UI mengonfirmasi lewat dialog setelah menekan tombol ekspor.
+        }
+
+    private val importLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            val text = if (result.resultCode == Activity.RESULT_OK && uri != null) {
+                runCatching {
+                    contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+                }.getOrNull()
+            } else {
+                null
+            }
+            // Dikirim sebagai EventChannel-like via result stored + poll.
+            lastImportResult = text
+            lastImportDone = true
+        }
+    private var lastImportResult: String? = null
+    private var lastImportDone = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Wajib dipanggil sekali per proses sebelum Client dibuat
+        // (dokumentasi Android Social SDK). Dipakai reflection agar build
+        // preview tanpa AAR tetap bisa dikompilasi.
+        initEngineActivityByReflection()
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        discordChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInfo" -> result.success(
+                    mapOf(
+                        "sdkAvailable" to native.sdkAvailable,
+                        "appId" to BuildConfig.DISCORD_APP_ID,
+                        "discordInstalled" to DiscordNative.isDiscordInstalled(packageManager),
+                    )
+                )
+                "init" -> result.success(native.init(BuildConfig.DISCORD_APP_ID))
+                "testPresence" -> {
+                    val p = call.arguments as? Map<*, *>
+                    if (p == null) {
+                        result.error("bad_args", "testPresence butuh map", null)
+                    } else {
+                        val ok = native.updatePresence(
+                            DiscordNative.Presence(
+                                type = (p["type"] as? Number)?.toInt() ?: 0,
+                                name = p["name"] as? String ?: "",
+                                details = p["details"] as? String ?: "",
+                                state = p["state"] as? String ?: "",
+                                largeImage = p["largeImage"] as? String ?: "",
+                                largeText = p["largeText"] as? String ?: "",
+                                smallImage = p["smallImage"] as? String ?: "",
+                                smallText = p["smallText"] as? String ?: "",
+                                startMillis = (p["startMillis"] as? Number)?.toLong() ?: 0L,
+                                buttons = buttonsFrom(p["buttons"]),
+                            )
+                        )
+                        result.success(ok)
+                    }
+                }
+                "clearPresence" -> {
+                    native.clearPresence()
+                    result.success(true)
+                }
+                "startService" -> {
+                    PresenceService.start(this)
+                    result.success(true)
+                }
+                "stopService" -> {
+                    PresenceService.stop(this)
+                    result.success(true)
+                }
+                "isServiceRunning" -> result.success(
+                    ActivityManagerCompat.isServiceRunning(this, PresenceService::class.java)
+                )
+                "getServiceStatus" -> {
+                    val prefs = getSharedPreferences(PresenceService.PREFS_STATUS, MODE_PRIVATE)
+                    result.success(
+                        mapOf(
+                            "running" to prefs.getBoolean("running", false),
+                            "foregroundPackage" to prefs.getString("foregroundPackage", "").orEmpty(),
+                            "lastPublishedPackage" to prefs.getString("lastPublishedPackage", "").orEmpty(),
+                            "lastError" to prefs.getString("lastError", "").orEmpty(),
+                            "updatedAt" to prefs.getLong("updatedAt", 0L),
+                            "sdkAvailable" to prefs.getBoolean("sdkAvailable", native.sdkAvailable),
+                            "appId" to prefs.getLong("appId", BuildConfig.DISCORD_APP_ID),
+                        )
+                    )
+                }
+                // OAuth2 PKCE opsional — hanya bila Public Client diaktifkan.
+                "beginAuth" -> result.success(native.beginAuth())
+                "authStatus" -> result.success(native.authStatus())
+                "exchangeAuth" -> result.success(native.exchangeAuth())
+                "takeTokens" -> result.success(native.takeTokens())
+                "restoreToken" -> {
+                    val token = call.argument<String>("accessToken") ?: ""
+                    result.success(native.restoreToken(token))
+                }
+                "disconnectAuth" -> {
+                    native.disconnectAuth()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        systemChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInstalledApps" -> result.success(installedAppsJson())
+                "getForegroundApp" -> result.success(foregroundPackageProbe())
+                "hasUsageAccess" -> result.success(hasUsageAccess())
+                "openUsageAccess" -> {
+                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    result.success(true)
+                }
+                "openBatterySettings" -> {
+                    val intent = Intent(
+                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                    )
+                    startActivity(intent)
+                    result.success(true)
+                }
+                "isBatteryIgnored" -> result.success(isBatteryIgnored())
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        requestPermissions(
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            4211,
+                        )
+                    }
+                    result.success(true)
+                }
+                "openNotificationSettings" -> {
+                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    }
+                    startActivity(intent)
+                    result.success(true)
+                }
+                "saveConfig" -> {
+                    val json = call.argument<String>("json") ?: ""
+                    getSharedPreferences(PresenceService.PREFS_CONFIG, MODE_PRIVATE)
+                        .edit().putString(PresenceService.KEY_CONFIG, json).apply()
+                    result.success(true)
+                }
+                "loadConfig" -> {
+                    val json = getSharedPreferences(PresenceService.PREFS_CONFIG, MODE_PRIVATE)
+                        .getString(PresenceService.KEY_CONFIG, null)
+                    result.success(json)
+                }
+                "exportJson" -> {
+                    val content = call.argument<String>("content") ?: ""
+                    pendingExportContent = content
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, "mypresence-settings.json")
+                    }
+                    exportLauncher.launch(intent)
+                    result.success(true)
+                }
+                "importJson" -> {
+                    lastImportDone = false
+                    lastImportResult = null
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    importLauncher.launch(intent)
+                    result.success(true)
+                }
+                "takeImportResult" -> {
+                    result.success(
+                        mapOf(
+                            "done" to lastImportDone,
+                            "content" to lastImportResult,
+                        )
+                    )
+                }
+                "isDiscordInstalled" -> result.success(DiscordNative.isDiscordInstalled(packageManager))
+                "openDiscord" -> {
+                    runCatching {
+                        startActivity(
+                            packageManager.getLaunchIntentForPackage("com.discord") ?: Intent()
+                        )
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun initEngineActivityByReflection() {
+        runCatching {
+            val cls = Class.forName("com.discord.socialsdk.DiscordSocialSdkInit")
+            val method = cls.getMethod("setEngineActivity", Activity::class.java)
+            method.invoke(null, this)
+            Log.i(TAG, "DiscordSocialSdkInit.setEngineActivity dipanggil")
+        }.onFailure {
+            Log.d(TAG, "setEngineActivity dilewati (SDK tidak ada di build ini): ${it.message}")
+        }
+    }
+
+    private fun buttonsFrom(raw: Any?): List<Pair<String, String>> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.take(2).mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val label = m["label"] as? String ?: ""
+            val url = m["url"] as? String ?: ""
+            if (label.isBlank() || url.isBlank()) null else label to url
+        }
+    }
+
+    private fun installedAppsJson(): String {
+        val apps = mutableListOf<Map<String, Any>>()
+        val pm = packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            PackageManager.MATCH_UNINSTALLED_PACKAGES
+        } else {
+            @Suppress("DEPRECATION") PackageManager.GET_UNINSTALLED_PACKAGES
+        }
+        runCatching {
+            pm.getInstalledApplications(flags).forEach { info ->
+                val label = runCatching { pm.getApplicationLabel(info).toString() }
+                    .getOrDefault(info.packageName)
+                apps += mapOf(
+                    "packageName" to info.packageName,
+                    "label" to label,
+                    "isSystem" to pm.isSystemApp(info),
+                    "iconBase64" to (iconToBase64(info) ?: ""),
+                )
+            }
+        }
+        apps.sortBy { (it["label"] as String).lowercase(Locale.ROOT) }
+        val arr = org.json.JSONArray()
+        for (app in apps) {
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("packageName", app["packageName"] as String)
+                    put("label", app["label"] as String)
+                    put("isSystem", app["isSystem"] as Boolean)
+                    put("iconBase64", app["iconBase64"] as String)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun iconToBase64(info: android.content.pm.ApplicationInfo): String? = runCatching {
+        val drawable = info.loadIcon(packageManager)
+        val size = 192
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun foregroundPackageProbe(): String? {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+            ?: return null
+        val end = System.currentTimeMillis()
+        return try {
+            val events = usm.queryEvents(end - 10_000L, end)
+            var last: String? = null
+            val e = android.app.usage.UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                if (e.type == android.app.usage.UsageEvents.Event.TYPE_ACTIVITY_RESUMED) {
+                    last = e.packageName
+                }
+            }
+            last
+        } catch (ex: Exception) {
+            null
+        }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+            ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            appOps.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName,
+            )
+        }
+        return mode == android.app.AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun isBatteryIgnored(): Boolean = runCatching {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            powerManager.isIgnoringBatteryOptimizations(packageName)
+    }.getOrDefault(false)
+
+    private val powerManager: android.os.PowerManager
+        get() = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+
+    companion object {
+        private const val TAG = "MyPresence/Main"
+    }
+}
+
+internal object ActivityManagerCompat {
+    fun isServiceRunning(context: Context, serviceClass: Class<*>): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        @Suppress("DEPRECATION")
+        return am.getRunningServices(200).any {
+            it.service.packageName == context.packageName &&
+                it.service.className == ComponentName(context, serviceClass).className
+        }
+    }
+}

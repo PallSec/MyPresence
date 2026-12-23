@@ -1,0 +1,24 @@
+name: mypresence
+description: "Tampilkan aplikasi yang sedang dibuka sebagai Discord Rich Presence — tanpa login, tanpa token."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Penyimpanan pengaturan di perangkat (JSON lokal, bisa diekspor/diimpor).
+  shared_preferences: ^2.5.3
+  # Hanya untuk token OAuth2 PKCE opsional (Keystore-backed).
+  # Presence tanpa login tidak pernah menyentuh package ini.
+  flutter_secure_storage: ^9.2.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,461 @@
+// MyPresence — JNI bridge ke Discord Social SDK (discordpp).
+//
+// Sumber kebenaran API (dibaca dari dokumentasi resmi, bukan ditebak):
+//  - Setting Rich Presence:
+//    https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence
+//    Jalur tanpa login (Android, Social SDK 1.10+):
+//      1. client->SetApplicationId(APPLICATION_ID)
+//      2. susun discordpp::Activity
+//      3. client->UpdateRichPresence(activity, callback)
+//    TIDAK memakai Client::Connect / Client::Authorize untuk presence.
+//  - discordpp::Activity / ActivityAssets / ActivityButton /
+//    ActivityTimestamps: https://discord.com/developers/docs/social-sdk/
+//    (SetType, SetName, SetDetails, SetState, SetAssets, SetTimestamps,
+//     AddButton; ActivityTypes::Playing=0, Listening=2, Watching=3,
+//     Competing=5).
+//  - Account Linking on Mobile:
+//    https://docs.discord.com/developers/discord-social-sdk/development-guides/account-linking-on-mobile
+//    (Client::CreateAuthorizationCodeVerifier, Client::Authorize,
+//     Client::GetToken, Client::UpdateToken, Client::Connect).
+//  - discordpp::RunCallbacks() harus dipanggil berkala; thread pompa
+//    di bawah melakukannya setiap 50 ms selama service berjalan.
+//
+// Timestamps: header resmi menyatakan nilai dalam MILIDETIK sejak epoch
+// (SDK mengonversi nilai kecil dari detik, tetapi kami mengirim
+// milidetik eksplisit agar tidak ambigu).
+//
+// Build tanpa SDK: semua fungsi native mengembalikan "tidak tersedia".
+
+#include <jni.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#if MY_PRESENCE_HAS_SDK
+// Harus didefinisikan tepat di satu file (dokumentasi C++ Discord).
+#define DISCORDPP_IMPLEMENTATION
+#include "discordpp.h"
+#endif
+
+namespace {
+
+#if MY_PRESENCE_HAS_SDK
+std::shared_ptr<discordpp::Client> g_client;
+std::thread g_pumpThread;
+std::atomic<bool> g_pumpRunning{false};
+uint64_t g_appId = 0;
+
+// Hasil UpdateRichPresence terakhir: 0=pending, 1=sukses, -1=gagal.
+std::atomic<int> g_updateResult{0};
+std::string g_lastError;
+
+// State OAuth PKCE opsional.
+std::mutex g_authMutex;
+std::string g_pendingVerifier;
+std::string g_pendingCode;
+std::string g_pendingRedirectUri;
+std::string g_authState = "idle"; // idle|waiting|code_ready|exchanging|linked|error
+std::string g_authError;
+std::string g_lastAccessToken;   // diambil sekali oleh Dart via nativeTakeTokens()
+std::string g_lastRefreshToken;
+
+void startPump() {
+    if (g_pumpRunning.exchange(true)) return;
+    g_pumpThread = std::thread([] {
+        while (g_pumpRunning.load()) {
+            discordpp::RunCallbacks();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+    g_pumpThread.detach();
+}
+
+void stopPump() {
+    if (!g_pumpRunning.exchange(false)) return;
+    // Thread di-detach dan berhenti setelah iterasi berikutnya.
+}
+
+std::string jstringToStd(JNIEnv* env, jstring j) {
+    if (j == nullptr) return "";
+    const jchar* chars = env->GetStringChars(j, nullptr);
+    if (chars == nullptr) return "";
+    std::u16string utf16(reinterpret_cast<const char16_t*>(chars), env->GetStringLength(j));
+    env->ReleaseStringChars(j, chars);
+    // JNI jstring adalah UTF-16; ubah ke UTF-8 secara sederhana.
+    std::string out;
+    for (size_t i = 0; i < utf16.size(); ++i) {
+        uint32_t cp = utf16[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < utf16.size() &&
+            utf16[i + 1] >= 0xDC00 && utf16[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (utf16[++i] - 0xDC00);
+        }
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+jstring stdToJstring(JNIEnv* env, const std::string& s) {
+    // Lewat UTF-16 agar emoji aman.
+    std::u16string utf16;
+    for (size_t i = 0; i < s.size();) {
+        uint32_t cp = static_cast<unsigned char>(s[i++]);
+        if (cp >= 0xC0 && cp < 0xE0 && i < s.size()) {
+            cp = ((cp & 0x1F) << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
+        } else if (cp >= 0xE0 && cp < 0xF0 && i + 1 < s.size()) {
+            cp = ((cp & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(s[i++]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i++]) & 0x3F);
+        } else if (cp >= 0xF0 && cp < 0xF8 && i + 2 < s.size()) {
+            cp = ((cp & 0x07) << 18) |
+                 ((static_cast<unsigned char>(s[i++]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(s[i++]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i++]) & 0x3F);
+        }
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            utf16.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
+            utf16.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
+        } else {
+            utf16.push_back(static_cast<char16_t>(cp));
+        }
+    }
+    return env->NewString(reinterpret_cast<const jchar*>(utf16.data()),
+                          static_cast<jsize>(utf16.size()));
+}
+
+bool initClient(uint64_t appId) {
+    if (appId == 0) return false;
+    if (!g_client) {
+        g_client = std::make_shared<discordpp::Client>();
+    }
+    g_appId = appId;
+    // Tanpa Connect(): presence lewat RPC ke aplikasi Discord (1.10+).
+    g_client->SetApplicationId(appId);
+    startPump();
+    return true;
+}
+
+// Parsing JSON tombol yang sangat kecil: [{"label":"..","url":".."}, ...]
+// Hanya dipakai untuk tombol; nilai tidak mengandung escape kompleks dari UI.
+std::string jsonEscapeUnescape(const std::string& in, size_t& pos) {
+    // pos menunjuk ke '"' pembuka.
+    std::string out;
+    if (pos >= in.size() || in[pos] != '"') return out;
+    ++pos;
+    while (pos < in.size()) {
+        char c = in[pos++];
+        if (c == '"') break;
+        if (c == '\\' && pos < in.size()) {
+            char n = in[pos++];
+            switch (n) {
+                case 'n': out += '\n'; break;
+                case 't': out += '\t'; break;
+                case 'r': out += '\r'; break;
+                default: out += n; break;
+            }
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+void extractField(const std::string& json, const char* key, std::string& out) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    out = jsonEscapeUnescape(json, pos);
+}
+#endif // MY_PRESENCE_HAS_SDK
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// JNI: id.mypresence.app.DiscordNative
+// ---------------------------------------------------------------------------
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeSdkAvailable(JNIEnv*, jclass) {
+#if MY_PRESENCE_HAS_SDK
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeInit(JNIEnv*, jclass, jlong appId) {
+#if MY_PRESENCE_HAS_SDK
+    return initClient(static_cast<uint64_t>(appId)) ? JNI_TRUE : JNI_FALSE;
+#else
+    (void)appId;
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
+    JNIEnv* env, jclass, jint type, jstring name, jstring details, jstring state,
+    jstring largeImage, jstring largeText, jstring smallImage, jstring smallText,
+    jlong startMillis, jstring buttonsJson) {
+#if MY_PRESENCE_HAS_SDK
+    if (!g_client) {
+        if (!initClient(g_appId)) return JNI_FALSE;
+    }
+    discordpp::Activity activity;
+    activity.SetType(static_cast<discordpp::ActivityTypes>(type));
+    std::string n = jstringToStd(env, name);
+    std::string d = jstringToStd(env, details);
+    std::string s = jstringToStd(env, state);
+    if (!n.empty()) activity.SetName(n);
+    if (!d.empty()) activity.SetDetails(d);
+    if (!s.empty()) activity.SetState(s);
+
+    std::string li = jstringToStd(env, largeImage);
+    std::string lt = jstringToStd(env, largeText);
+    std::string si = jstringToStd(env, smallImage);
+    std::string st = jstringToStd(env, smallText);
+    if (!li.empty() || !si.empty() || !lt.empty() || !st.empty()) {
+        discordpp::ActivityAssets assets;
+        if (!li.empty()) assets.SetLargeImage(li);
+        if (!lt.empty()) assets.SetLargeText(lt);
+        if (!si.empty()) assets.SetSmallImage(si);
+        if (!st.empty()) assets.SetSmallText(st);
+        activity.SetAssets(assets);
+    }
+    if (startMillis > 0) {
+        discordpp::ActivityTimestamps timestamps;
+        timestamps.SetStart(static_cast<uint64_t>(startMillis));
+        activity.SetTimestamps(timestamps);
+    }
+    // Maks 2 tombol (spesifikasi Discord & aplikasi).
+    std::string bj = jstringToStd(env, buttonsJson);
+    size_t cursor = 0;
+    for (int i = 0; i < 2; ++i) {
+        size_t start = bj.find('{', cursor);
+        if (start == std::string::npos) break;
+        size_t end = bj.find('}', start);
+        if (end == std::string::npos) break;
+        std::string obj = bj.substr(start, end - start + 1);
+        std::string label, url;
+        extractField(obj, "label", label);
+        extractField(obj, "url", url);
+        if (!label.empty() && url.rfind("http", 0) == 0) {
+            discordpp::ActivityButton button;
+            button.SetLabel(label);
+            button.SetUrl(url);
+            activity.AddButton(button);
+        }
+        cursor = end + 1;
+    }
+
+    g_updateResult.store(0);
+    g_client->UpdateRichPresence(activity, [](discordpp::ClientResult result) {
+        if (result.Successful()) {
+            g_updateResult.store(1);
+        } else {
+            g_updateResult.store(-1);
+            // ClientResult::Error() mengembalikan string; jangan log token.
+            g_lastError = "UpdateRichPresence gagal";
+        }
+    });
+    // Tunggu callback (thread pompa memprosesnya) sampai ~3 detik.
+    for (int i = 0; i < 120; ++i) {
+        int r = g_updateResult.load();
+        if (r != 0) return r == 1 ? JNI_TRUE : JNI_FALSE;
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    return JNI_FALSE;
+#else
+    (void)env; (void)type; (void)name; (void)details; (void)state;
+    (void)largeImage; (void)largeText; (void)smallImage; (void)smallText;
+    (void)startMillis; (void)buttonsJson;
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_mypresence_app_DiscordNative_nativeClearPresence(JNIEnv*, jclass) {
+#if MY_PRESENCE_HAS_SDK
+    if (g_client) g_client->ClearRichPresence();
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_mypresence_app_DiscordNative_nativeShutdown(JNIEnv*, jclass) {
+#if MY_PRESENCE_HAS_SDK
+    if (g_client) g_client->ClearRichPresence();
+    stopPump();
+#endif
+}
+
+#if MY_PRESENCE_HAS_SDK
+// --- OAuth2 PKCE opsional -----------------------------------------------
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) {
+    if (!g_client) {
+        if (!initClient(g_appId)) return JNI_FALSE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        g_authState = "waiting";
+        g_authError.clear();
+        g_pendingCode.clear();
+        g_pendingRedirectUri.clear();
+        g_pendingVerifier.clear();
+    }
+    auto verifier = g_client->CreateAuthorizationCodeVerifier();
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        g_pendingVerifier = verifier.Verifier();
+    }
+    discordpp::AuthorizationArgs args{};
+    args.SetClientId(g_appId);
+    args.SetScopes(discordpp::Client::GetDefaultPresenceScopes());
+    args.SetCodeChallenge(verifier.Challenge());
+    g_client->Authorize(args, [](discordpp::ClientResult result, std::string code,
+                                 std::string redirectUri) {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        if (result.Successful()) {
+            g_pendingCode = code;
+            g_pendingRedirectUri = redirectUri;
+            g_authState = "code_ready";
+        } else {
+            g_authState = "error";
+            g_authError = "Authorize gagal";
+        }
+    });
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
+    std::string state;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        state = g_authState;
+        error = g_authError;
+    }
+    std::string json = "{\"state\":\"" + state + "\",\"error\":\"" + error + "\"}";
+    return stdToJstring(env, json);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) {
+    std::string code, redirectUri, verifier;
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        if (g_authState != "code_ready") return JNI_FALSE;
+        code = g_pendingCode;
+        redirectUri = g_pendingRedirectUri;
+        verifier = g_pendingVerifier;
+        g_authState = "exchanging";
+    }
+    g_client->GetToken(g_appId, code, verifier, redirectUri,
+        [](discordpp::ClientResult result, std::string accessToken,
+           std::string refreshToken, discordpp::AuthorizationTokenType tokenType,
+           int32_t /*expiresIn*/, std::string /*scope*/) {
+            std::lock_guard<std::mutex> lock(g_authMutex);
+            if (!result.Successful()) {
+                g_authState = "error";
+                g_authError = "GetToken gagal";
+                return;
+            }
+            // Token disimpan sementara di sini dan diambil SEKALI oleh
+            // Dart lewat nativeTakeTokens(), lalu Dart menyimpannya
+            // dengan flutter_secure_storage (Keystore). Tidak dicetak/log.
+            g_lastAccessToken = accessToken;
+            g_lastRefreshToken = refreshToken;
+            g_authState = "linked";
+            (void)tokenType;
+        });
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_id_mypresence_app_DiscordNative_nativeTakeTokens(JNIEnv* env, jclass) {
+    std::string access, refresh;
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        access = g_lastAccessToken;
+        refresh = g_lastRefreshToken;
+        g_lastAccessToken.clear();
+        g_lastRefreshToken.clear();
+    }
+    std::string json = "{\"accessToken\":\"" + access + "\",\"refreshToken\":\"" + refresh + "\"}";
+    return stdToJstring(env, json);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv* env, jclass, jstring accessToken) {
+    std::string token = jstringToStd(env, accessToken);
+    if (!g_client || token.empty()) return JNI_FALSE;
+    g_client->UpdateToken(discordpp::AuthorizationTokenType::Bearer, token,
+        [](discordpp::ClientResult result) {
+            if (result.Successful()) {
+                g_client->Connect();
+            }
+        });
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_mypresence_app_DiscordNative_nativeDisconnectAuth(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_authMutex);
+    g_authState = "idle";
+    g_authError.clear();
+    g_pendingCode.clear();
+    g_pendingVerifier.clear();
+    g_lastAccessToken.clear();
+    g_lastRefreshToken.clear();
+}
+#endif // MY_PRESENCE_HAS_SDK
+
+#if !MY_PRESENCE_HAS_SDK
+// Stub OAuth untuk build preview.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeBeginAuth(JNIEnv*, jclass) { return JNI_FALSE; }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
+    return env->NewStringUTF("{\"state\":\"idle\"}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeExchangeAuth(JNIEnv*, jclass) { return JNI_FALSE; }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_id_mypresence_app_DiscordNative_nativeTakeTokens(JNIEnv* env, jclass) {
+    return env->NewStringUTF("{\"accessToken\":\"\",\"refreshToken\":\"\"}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_mypresence_app_DiscordNative_nativeRestoreToken(JNIEnv*, jclass, jstring) { return JNI_FALSE; }
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_mypresence_app_DiscordNative_nativeDisconnectAuth(JNIEnv*, jclass) {}
+#endif
