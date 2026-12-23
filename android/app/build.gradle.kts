@@ -58,6 +58,8 @@ android {
     // untuk BuildConfig.DISCORD_APP_ID.
     buildFeatures {
         buildConfig = true
+        // Wajib: tanpa ini CMake tidak menemukan SDK dan APK jadi PREVIEW.
+        prefab = true
     }
 
     defaultConfig {
@@ -72,6 +74,12 @@ android {
         // URI yang didaftarkan di Developer Portal).
         manifestPlaceholders["discordAppId"] = discordAppId
         buildConfigField("long", "DISCORD_APP_ID", discordAppId)
+
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_shared"
+            }
+        }
 
         ndk {
             // arm64 + armeabi-v7a untuk HP Android pada umumnya, x86_64 untuk
