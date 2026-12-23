@@ -515,8 +515,13 @@ jobs:
             -no-snapshot -gpu swiftshader > emulator-boot.log 2>&1 &
           echo $! > emulator.pid
           echo "Emulator PID: $(cat emulator.pid)"
-          adb wait-for-device
+          timeout 120 adb wait-for-device || echo "adb wait-for-device timeout (lanjutkan polling boot)."
           for i in $(seq 1 48); do
+            if ! kill -0 "$(cat emulator.pid)" 2>/dev/null; then
+              echo "::error::Proses emulator mati sebelum boot selesai."
+              tail -n 60 emulator-boot.log || true
+              exit 1
+            fi
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null || true)" = "1" ]; then
               echo "Emulator boot selesai setelah $((i * 5)) detik."
               break
