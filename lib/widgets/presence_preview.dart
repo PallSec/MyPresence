@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/app_config.dart';
@@ -171,7 +173,7 @@ class _LargeImage extends StatelessWidget {
       child = Image.network(
         image,
         fit: BoxFit.cover,
-        errorBuilder: (_, _, _) =>
+        errorBuilder: (_, __, ___) =>
             const Icon(Icons.broken_image, color: Colors.white54, size: 36),
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : const SizedBox.shrink(),
