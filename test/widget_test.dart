@@ -83,7 +83,8 @@ void main() {
   testWidgets('Beranda (belum login) menampilkan tombol uji Tahap 1',
       (tester) async {
     await pumpApp(tester, loggedIn: false);
-    expect(find.text('Beranda'), findsOneWidget);
+    // 'Beranda' muncul 2x: header layar + label nav bar.
+    expect(find.text('Beranda'), findsWidgets);
     expect(find.text('Uji: Playing Test'), findsOneWidget);
     // Kartu peringatan login muncul setelah refreshStatus membaca
     // secure storage (kosong).
@@ -97,7 +98,8 @@ void main() {
     expect(find.text('Cari aplikasi…'), findsOneWidget);
 
     await goToTab(tester, 'Pengaturan');
-    expect(find.text('Pengaturan'), findsOneWidget);
+    // 'Pengaturan' muncul 2x: header layar + label nav bar.
+    expect(find.text('Pengaturan'), findsWidgets);
     expect(find.text('Kurangi efek'), findsOneWidget);
 
     await goToTab(tester, 'Izin');
@@ -109,12 +111,12 @@ void main() {
     expect(find.text('Salin log'), findsOneWidget);
 
     await goToTab(tester, 'Beranda');
-    expect(find.text('Beranda'), findsOneWidget);
+    expect(find.text('Beranda'), findsWidgets);
   });
 
   testWidgets('Beranda & Akun saat sudah login', (tester) async {
     await pumpApp(tester, loggedIn: true);
-    expect(find.text('Beranda'), findsOneWidget);
+    expect(find.text('Beranda'), findsWidgets);
     expect(find.text('Uji: Playing Test'), findsOneWidget);
 
     await goToTab(tester, 'Akun');
@@ -123,7 +125,7 @@ void main() {
     expect(find.text('Salin log'), findsOneWidget);
 
     await goToTab(tester, 'Beranda');
-    expect(find.text('Beranda'), findsOneWidget);
+    expect(find.text('Beranda'), findsWidgets);
   });
 
   testWidgets('PresencePreview menampilkan tipe dan teks', (tester) async {
