@@ -35,7 +35,7 @@ on:
         options:
           - preview
           - full
-        default: preview
+        default: full
   push:
     branches:
       - main
@@ -63,7 +63,7 @@ jobs:
 
       - name: Periksa konfigurasi mode
         run: |
-          MODE="${{ github.event.inputs.mode || 'preview' }}"
+          MODE="${{ github.event.inputs.mode || 'full' }}"
           echo "mode=$MODE"
           if [ "$MODE" = "full" ]; then
             if [ -z "$DISCORD_APP_ID" ]; then
@@ -161,7 +161,7 @@ jobs:
           fi
 
       - name: Unduh SDK Discord dari release tag sdk
-        if: ${{ github.event.inputs.mode == 'full' }}
+        if: ${{ github.event.inputs.mode != 'preview' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -308,7 +308,7 @@ jobs:
             exit 0
           fi
           {
-            echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'preview' }})"
+            echo "### Gagal: run ${{ github.run_number }} (mode: ${{ github.event.inputs.mode || 'full' }})"
             echo ""
             echo '```'
             tail -n 120 build.log
@@ -366,7 +366,7 @@ jobs:
 
       - name: Siapkan artifact
         run: |
-          MODE="${{ github.event.inputs.mode || 'preview' }}"
+          MODE="${{ github.event.inputs.mode || 'full' }}"
           mkdir -p dist
           if [ "${KEYSTORE_READY:-}" = "true" ]; then
             cp dist.apk "dist/MyPresence-${MODE}-release-${GITHUB_SHA::7}.apk"
@@ -378,14 +378,14 @@ jobs:
       - name: Unggah APK
         uses: actions/upload-artifact@v4
         with:
-          name: mypresence-apk-${{ github.event.inputs.mode || 'preview' }}
+          name: mypresence-apk-${{ github.event.inputs.mode || 'full' }}
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
 
       - name: Ringkasan
         run: |
-          MODE="${{ github.event.inputs.mode || 'preview' }}"
+          MODE="${{ github.event.inputs.mode || 'full' }}"
           echo "Mode: $MODE"
           if [ -f android/app/libs/discord_partner_sdk.aar ]; then
             echo "SDK: terpasang di build ini"
