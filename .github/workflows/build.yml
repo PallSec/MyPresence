@@ -136,11 +136,20 @@ jobs:
           else
             echo "Menyiapkan Gradle 9.5.0 untuk wrapper..."
             cd /tmp
-            curl -fsSL -o gradle.zip https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
+            curl -fsSL --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
             unzip -q gradle.zip
-            cd "$GITHUB_WORKSPACE/android"
+            /tmp/gradle-9.5.0/bin/gradle --version | head -5
+            # Buat wrapper di folder kosong (bukan android/, karena
+            # settings.gradle.kts membaca local.properties yang baru
+            # ditulis flutter pub get), lalu salin hasilnya.
+            mkdir -p /tmp/wrappergen
+            cd /tmp/wrappergen
             /tmp/gradle-9.5.0/bin/gradle wrapper --gradle-version 9.5.0 --distribution-type bin
-            ls -l gradlew gradle/wrapper/
+            cp gradlew gradlew.bat "$GITHUB_WORKSPACE/android/"
+            mkdir -p "$GITHUB_WORKSPACE/android/gradle"
+            cp -r gradle/wrapper "$GITHUB_WORKSPACE/android/gradle/"
+            chmod +x "$GITHUB_WORKSPACE/android/gradlew"
+            ls -l "$GITHUB_WORKSPACE/android/gradlew" "$GITHUB_WORKSPACE/android/gradle/wrapper/"
           fi
 
       - name: Unduh SDK Discord dari release tag sdk
