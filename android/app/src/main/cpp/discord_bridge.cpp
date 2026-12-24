@@ -345,6 +345,7 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
         cursor = end + 1;
     }
 
+    MP_LOGI("UpdateRichPresence dikirim (status=%d, type=%d)", g_statusCode.load(), static_cast<int>(type));
     g_updateResult.store(0);
     g_client->UpdateRichPresence(activity, [](discordpp::ClientResult result) {
         if (result.Successful()) {
@@ -352,7 +353,8 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
         } else {
             g_updateResult.store(-1);
             // ClientResult::Error() mengembalikan string; jangan log token.
-            g_lastError = "UpdateRichPresence gagal";
+            g_lastError = describeError("UpdateRichPresence", result);
+            MP_LOGW("%s", g_lastError.c_str());
         }
     });
     // Tunggu callback (thread pompa memprosesnya) sampai ~3 detik.
