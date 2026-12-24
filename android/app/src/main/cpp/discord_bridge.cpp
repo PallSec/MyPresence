@@ -347,12 +347,17 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
 
     MP_LOGI("UpdateRichPresence dikirim (status=%d, type=%d)", g_statusCode.load(), static_cast<int>(type));
     g_updateResult.store(0);
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        g_lastError.clear();
+    }
     g_client->UpdateRichPresence(activity, [](discordpp::ClientResult result) {
         if (result.Successful()) {
             g_updateResult.store(1);
         } else {
             g_updateResult.store(-1);
             // ClientResult::Error() mengembalikan string; jangan log token.
+            std::lock_guard<std::mutex> lock(g_authMutex);
             g_lastError = describeError("UpdateRichPresence", result);
             MP_LOGW("%s", g_lastError.c_str());
         }
@@ -434,13 +439,16 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
     std::string state;
     std::string error;
+    std::string presenceError;
     {
         std::lock_guard<std::mutex> lock(g_authMutex);
+        presenceError = g_lastError;
         state = g_authState;
         error = g_authError;
     }
     std::string json = "{\"state\":\"" + jsonEscape(state) +
                        "\",\"error\":\"" + jsonEscape(error) +
+                       "\",\"presenceError\":\"" + jsonEscape(presenceError) +
                        "\",\"status\":\"" + statusToString(g_statusCode.load()) + "\"}";
     return stdToJstring(env, json);
 }
