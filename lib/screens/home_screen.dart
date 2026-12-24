@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/app_config.dart';
 import '../services/presence_store.dart';
@@ -25,6 +26,7 @@ class _HomeScreenState extends State<HomeScreen> {
   PresenceType _testType = PresenceType.playing;
   bool _busy = false;
   String? _lastResult;
+  String? _phase; // 'Menghubungkan…' | 'Mengirim…'
   Timer? _statusTimer;
 
   PresenceStore get store => widget.store;
@@ -35,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _statusTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
       if (!mounted) return;
       await store.refreshStatus();
+      await store.refreshDiagnostics();
       if (mounted) setState(() {});
     });
   }
@@ -70,12 +73,28 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _busy = true;
       _lastResult = null;
+      _phase = 'Menghubungkan…';
       _testStart = DateTime.now().millisecondsSinceEpoch;
     });
-    final result = await store.testPayload(_testPayload());
+    final completer = Completer<({bool ok, String? error})>();
+    store.testPayload(_testPayload()).then(completer.complete);
+    // Pantau fase dari store agar tombol menunjukkan tahap yang sedang
+    // berjalan (Menghubungkan… lalu Mengirim…).
+    while (!completer.isCompleted) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted) return;
+      final label = store.presencePhase == 'sending'
+          ? 'Mengirim…'
+          : store.presencePhase == 'connecting'
+              ? 'Menghubungkan…'
+              : null;
+      if (label != _phase) setState(() => _phase = label);
+    }
+    final result = await completer.future;
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _phase = null;
       _lastResult = result.ok
           ? 'Terkirim ke Discord. Minimize aplikasi ini, lalu buka aplikasi lain dan minta teman memeriksa profilmu.'
           : (result.error ?? 'Gagal terkirim.');
@@ -184,7 +203,7 @@ class _HomeScreenState extends State<HomeScreen> {
               PresencePreview(payload: _testPayload()),
               const SizedBox(height: 14),
               GlassButton(
-                label: 'Uji: ${_testType.label} Test',
+                label: _busy ? (_phase ?? 'Mengirim…') : 'Uji: ${_testType.label} Test',
                 icon: Icons.play_arrow,
                 primary: true,
                 onPressed: _busy ? null : _runTest,
@@ -267,6 +286,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        _DiagnosticsCard(store: store, reduced: reduced),
+        const SizedBox(height: 16),
         GlassCard(
           reduced: reduced,
           child: Column(
@@ -287,6 +308,103 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Kartu Diagnostik Tahap 1: status koneksi, error terakhir, dan hasil
+/// UpdateRichPresence terakhir — tanpa data rahasia.
+class _DiagnosticsCard extends StatefulWidget {
+  const _DiagnosticsCard({required this.store, required this.reduced});
+  final PresenceStore store;
+  final bool reduced;
+
+  @override
+  State<_DiagnosticsCard> createState() => _DiagnosticsCardState();
+}
+
+class _DiagnosticsCardState extends State<_DiagnosticsCard> {
+  bool _expanded = false;
+
+  PresenceStore get store => widget.store;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: store.diagnosticsReport()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Diagnostik disalin. Tempel (paste) untuk mengirimnya.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = store.lastPresenceOk;
+    final rows = <(String, String)>[
+      ('Status koneksi', store.connStatus),
+      (
+        'Error koneksi terakhir',
+        store.connError.isEmpty ? '—' : store.connError
+      ),
+      (
+        'UpdateRichPresence terakhir',
+        ok == null
+            ? 'Belum pernah'
+            : '${ok ? 'BERHASIL' : 'GAGAL'}${store.lastPresenceAt != null ? ' · ${store.lastPresenceAt!.toLocal().toString().substring(0, 19)}' : ''}'
+      ),
+      (
+        'Activity terakhir yang dikirim',
+        store.lastSentName.isEmpty ? '—' : '${store.lastSentType} "${store.lastSentName}"'
+      ),
+    ];
+    return GlassCard(
+      reduced: widget.reduced,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Diagnostik',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+                  ),
+                ),
+                Icon(
+                  _expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                ),
+              ],
+            ),
+          ),
+          if (_expanded) ...[
+            const SizedBox(height: 10),
+            for (final (label, value) in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: Text(label)),
+                    Flexible(
+                      child: Text(
+                        value,
+                        textAlign: TextAlign.end,
+                        style: const TextStyle(color: DiscordTheme.textMuted),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 10),
+            GlassButton(
+              label: 'Salin diagnostik',
+              icon: Icons.content_copy,
+              onPressed: _copy,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

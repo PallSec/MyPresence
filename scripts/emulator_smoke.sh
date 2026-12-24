@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Smoke test MyPresence di emulator x86_64 (GitHub Actions).
 #
-# Instal APK, buka semua tab, tekan "Hubungkan" di Akun, lalu simpan
-# screenshot + logcat. GAGAL bila ada crash atau Flutter exception.
-# Token tidak pernah dicetak: log native hanya mencatat
-# keberhasilan/gagal operasi auth.
+# Instal APK, tunggu splash hilang, ketuk tiap tab nav bar berdasarkan
+# koordinat segmen (hierarki uiautomator Flutter tidak memuat teks),
+# lalu tekan "Hubungkan" di Akun. GAGAL bila:
+#  - screenshot tab identik dengan tab sebelumnya (tidak berpindah),
+#  - crash / Flutter exception di logcat.
+#
+# Catatan: emulator tidak bisa menguji login Discord asli (tidak ada
+# aplikasi Discord) — ini hanya membuktikan UI terbuka dan stabil.
 #
 # Env:
-#   APK_PATH  jalur APK (default: *.apk pertama di dist/)
+#   APK_PATH  jalur APK (default: *.apk pertama di dist/ atau apk/)
 #   OUT_DIR   folder screenshot (default: screenshots)
 #   LOG_FILE  file logcat penuh (default: emulator-logcat.txt)
 set -euo pipefail
@@ -57,70 +61,154 @@ adb logcat -c
 
 echo "Menjalankan aplikasi..."
 adb shell am start -n "$MAIN"
-sleep 5
-adb shell dumpsys activity activities 2>/dev/null | grep -m1 'mResumedActivity\|topResumedActivity' || true
+# Tunggu splash hilang: UI nyata jauh lebih besar (~600 KB+) daripada
+# splash (~40 KB). Perubahan hash saja tidak cukup — splash juga
+# berubah (jam, notifikasi). Maks 90 detik.
+for i in $(seq 1 30); do
+  sleep 3
+  adb exec-out screencap -p > "$OUT_DIR/01-beranda.png" 2>/dev/null || true
+  sz=$(stat -c%s "$OUT_DIR/01-beranda.png" 2>/dev/null || echo 0)
+  echo "  polling $i: ukuran=${sz} byte"
+  if [ "$sz" -gt 200000 ]; then
+    echo "Splash hilang setelah $((i * 3)) detik (UI ter-render)."
+    break
+  fi
+  if [ "$i" -eq 30 ]; then
+    echo "::error::UI tidak ter-render dalam 90 detik (screenshot masih splash)."
+    exit 1
+  fi
+done
+echo "Screenshot: $OUT_DIR/01-beranda.png ($(du -h "$OUT_DIR/01-beranda.png" 2>/dev/null | cut -f1))"
+
+# Ukuran layar & kepadatan untuk koordinat nav bar.
+read -r WIDTH HEIGHT < <(adb shell wm size | awk '/Physical size:/ {print $3}' | tr 'x' ' ')
+read -r DENSITY < <(adb shell wm density | awk '/Physical density:/ {print $3}')
+echo "Layar: ${WIDTH}x${HEIGHT}, density=$DENSITY"
+if [ -z "${WIDTH:-}" ] || [ -z "${HEIGHT:-}" ]; then
+  echo "::error::Gagal membaca ukuran layar."
+  exit 1
+fi
+# Nav bar kapsul: bottom 14dp, tinggi ~68dp → tengah di HEIGHT - 48dp.
+NAV_Y=$(( HEIGHT - 48 * DENSITY / 160 ))
+echo "NAV_Y=$NAV_Y"
 
 shot() {
   local name="$1"
   adb exec-out screencap -p > "$OUT_DIR/${name}.png"
-  echo "Screenshot: $OUT_DIR/${name}.png ($(du -h "$OUT_DIR/${name}.png" | cut -f1))"
+  echo "Screenshot: $OUT_DIR/${name}.png ($(du -h "$OUT_DIR/${name}.png" | cut -f1))" >&2
+  md5sum "$OUT_DIR/${name}.png" | cut -d' ' -f1
 }
 
-# Temukan node teks di hierarki UI dan ketuk tengah bounds-nya.
-# Mengembalikan 1 bila teks tidak ditemukan.
-tap_text() {
-  local wanted="$1"
-  adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
-  adb shell cat /sdcard/window_dump.xml > /tmp/window_dump.xml || {
-    echo "Gagal dump hierarki UI untuk '${wanted}'."; return 1; }
-  local coords
-  coords="$(python3 - "$wanted" <<'PY'
-import re, sys, xml.etree.ElementTree as ET
-wanted = sys.argv[1]
-tree = ET.parse('/tmp/window_dump.xml')
-for node in tree.iter('node'):
-    text = node.get('text', '')
-    if text == wanted or wanted in text:
-        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
-        if m:
-            x1, y1, x2, y2 = map(int, m.groups())
-            print(f"{(x1 + x2) // 2} {(y1 + y2) // 2}")
-            break
+prev_hash=$(md5sum "$OUT_DIR/01-beranda.png" | cut -d' ' -f1)
+# Ketuk segmen nav bar (0=Beranda, 1=Aplikasi, 2=Pengaturan, 3=Izin, 4=Akun).
+# Verifikasi lewat posisi indikator nav bar pada screenshot (latar
+# gradien beranimasi membuat hash selalu berubah, jadi hash tidak
+# bisa dipakai membuktikan perpindahan tab).
+verify_nav() {
+  # $1 = file png, $2 = indeks yang diharapkan
+  python3 - "$1" "$2" "$WIDTH" "$NAV_Y" <<'PY'
+import struct, sys, zlib
+
+path, expected, width, nav_y = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+data = open(path, 'rb').read()
+assert data[:8] == b'\x89PNG\r\n\x1a\n', 'bukan PNG'
+pos = 8
+idat = b''
+w = h = None
+bit_depth = color_type = None
+while pos < len(data):
+    length, kind = struct.unpack('>I4s', data[pos:pos + 8]); pos += 8
+    chunk = data[pos:pos + length]; pos += length + 4
+    if kind == b'IHDR':
+        w, h, bit_depth, color_type = struct.unpack('>IIBB', chunk[:10])
+        assert bit_depth == 8, f'bit depth {bit_depth} tidak didukung'
+    elif kind == b'IDAT':
+        idat += chunk
+    elif kind == b'IEND':
+        break
+channels = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+raw = zlib.decompress(idat)
+stride = w * channels
+rows = []
+prev = bytearray(stride)
+off = 0
+for y in range(h):
+    filt = raw[off]; off += 1
+    line = bytearray(raw[off:off + stride]); off += stride
+    for x in range(stride):
+        left = line[x - channels] if x >= channels else 0
+        up = prev[x]
+        ul = prev[x - channels] if x >= channels else 0
+        if filt == 1:
+            line[x] = (line[x] + left) & 0xFF
+        elif filt == 2:
+            line[x] = (line[x] + up) & 0xFF
+        elif filt == 3:
+            line[x] = (line[x] + (left + up) // 2) & 0xFF
+        elif filt == 4:
+            p = left + up - ul
+            pa, pb, pc = abs(p - left), abs(p - up), abs(p - ul)
+            pred = left if (pa <= pb and pa <= pc) else (up if pb <= pc else ul)
+            line[x] = (line[x] + pred) & 0xFF
+    rows.append(line)
+    prev = line
+if nav_y >= h:
+    nav_y = h - 1
+line = rows[nav_y]
+means = []
+for seg in range(5):
+    x1, x2 = width * seg // 5, width * (seg + 1) // 5
+    total = 0
+    count = 0
+    for x in range(x1, x2):
+        r, g, b = line[x * channels], line[x * channels + 1], line[x * channels + 2]
+        total += (r + g + b) // 3
+        count += 1
+    means.append(total // max(count, 1))
+best = max(range(5), key=lambda i: means[i])
+print(f'segmen terpilih (terang): {best} (rata-rata: {means})')
+sys.exit(0 if best == expected else 1)
 PY
-)"
-  if [ -z "$coords" ]; then
-    echo "Teks '${wanted}' tidak ditemukan di layar."
-    return 1
-  fi
-  echo "Mengetuk '${wanted}' di $coords"
-  adb shell input tap $coords
 }
 
-shot 01-beranda
-# Saat menyusut, label nav hilang; hierarki tetap berisi node teksnya
-# bila tidak menyusut. Ketuk ikon via teks label; bila gagal, coba lagi
-# setelah gulir ke atas (tap area atas layar).
-for pair in "Aplikasi:02-aplikasi" "Pengaturan:03-pengaturan" "Izin:04-izin" "Akun:05-akun"; do
-  label="${pair%%:*}"
-  name="${pair##*:}"
-  tap_text "$label" || {
-    echo "Label nav '${label}' tak terlihat (nav menyusut?) — gulir ke atas lalu coba lagi."
-    adb shell input swipe 540 900 540 300 300
+# Ketuk segmen nav bar lalu polling sampai indikator menunjukkan
+# segmen yang diharapkan (maks 15 detik; emulator lambat).
+for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kembali-beranda"; do
+  idx="${spec%%:*}"
+  name="${spec##*:}"
+  x=$(( WIDTH * (2 * idx + 1) / 10 ))
+  echo "Mengetuk tab $idx di ($x, $NAV_Y)..."
+  adb shell input tap "$x" "$NAV_Y"
+  ok=0
+  for i in $(seq 1 15); do
     sleep 1
-    tap_text "$label" || echo "::warning::Tidak bisa membuka tab ${label}."
-  }
-  sleep 2
-  shot "$name"
+    adb exec-out screencap -p > "$OUT_DIR/${name}.png" 2>/dev/null || true
+    if verify_nav "$OUT_DIR/${name}.png" "$idx"; then
+      ok=1
+      echo "  tab $idx terverifikasi setelah $i detik."
+      break
+    fi
+  done
+  if [ "$ok" != "1" ]; then
+    echo "::error::Tab $idx tidak terverifikasi (indikator tidak pindah) — lihat $name.png."
+    exit 1
+  fi
 done
 
-echo "Menekan Hubungkan di tab Akun..."
-if tap_text "Hubungkan dengan Discord"; then
-  sleep 3
-  shot 06-akun-hubungkan
-else
-  echo "::warning::Tombol 'Hubungkan dengan Discord' tidak ditemukan."
-  shot 06-akun-hubungkan
-fi
+# Akun sudah terbuka (tab terakhir di atas adalah Akun? tidak — loop
+# diakhiri dengan kembali ke Beranda). Buka Akun lagi, lalu tekan
+# "Hubungkan dengan Discord" di tengah layar setelah gulir ke atas.
+adb shell input tap $(( WIDTH * 9 / 10 )) "$NAV_Y"
+sleep 2
+shot 07-akun-lagi >/dev/null
+adb shell input swipe $(( WIDTH / 2 )) 300 $(( WIDTH / 2 )) 1600 300
+sleep 1
+# Tombol Hubungkan berada di tengah kartu Akun; ketuk posisi tengah
+# layar. Bila tidak mengenai tombol, screenshot tetap berguna dan job
+# tidak gagal (login asli tidak dapat diuji di emulator).
+adb shell input tap $(( WIDTH / 2 )) $(( HEIGHT * 55 / 100 ))
+sleep 3
+shot 08-akun-hubungkan >/dev/null
 
 adb shell am force-stop "$PKG" || true
 
@@ -129,8 +217,11 @@ adb logcat -d > "$LOG_FILE"
 grep -iE 'MyPresence|Flutter|FATAL|EXCEPTION|AndroidRuntime' "$LOG_FILE" > "${LOG_FILE%.txt}-filtered.txt" || true
 echo "Logcat: $LOG_FILE ($(wc -l < "$LOG_FILE") baris)"
 
-echo "Memeriksa crash / Flutter exception..."
-if grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' "$LOG_FILE" | head -20; then
+echo "Memeriksa crash / Flutter exception (hanya proses MyPresence)..."
+# 'has died' dibatasi ke id.mypresence.app: proses sistem lain
+# (mis. com.android.externalstorage) mati di logcat emulator adalah
+# normal dan bukan kegagalan aplikasi.
+if grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|Process: id\.mypresence\.app|id\.mypresence\.app.*has died' "$LOG_FILE" | head -20; then
   echo "::error::Crash atau Flutter exception ditemukan di logcat."
   exit 1
 fi

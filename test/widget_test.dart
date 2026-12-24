@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mypresence/main.dart';
 import 'package:mypresence/models/app_config.dart';
+import 'package:mypresence/services/presence_store.dart';
 import 'package:mypresence/widgets/presence_preview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -140,6 +141,33 @@ void main() {
 
     await goToTab(tester, Icons.home_outlined);
     expect(find.text('Beranda'), findsWidgets);
+  });
+
+  testWidgets('Kartu Diagnostik ter-render di Beranda', (tester) async {
+    await pumpApp(tester, loggedIn: true);
+    await tester.scrollUntilVisible(
+      find.text('Diagnostik'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Diagnostik'), findsOneWidget);
+  });
+
+  test('diagnosticsReport memuat status tanpa data rahasia', () {
+    final store = PresenceStore();
+    store.connStatus = 'Ready';
+    store.connError = 'Http error (503)';
+    store.lastPresenceOk = true;
+    store.lastPresenceAt = DateTime(2026, 12, 24, 10, 30);
+    store.lastSentType = 'Playing';
+    store.lastSentName = 'MyPresence';
+    final report = store.diagnosticsReport();
+    expect(report, contains('Status koneksi: Ready'));
+    expect(report, contains('Error koneksi terakhir: Http error (503)'));
+    expect(report, contains('UpdateRichPresence terakhir: BERHASIL'));
+    expect(report, contains('Activity terakhir yang dikirim: Playing "MyPresence"'));
+    expect(report, isNot(contains('access')));
+    expect(report, isNot(contains('refresh')));
   });
 
   testWidgets('PresencePreview menampilkan tipe dan teks', (tester) async {

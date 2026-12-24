@@ -43,6 +43,15 @@ class PresenceStore extends ChangeNotifier {
   String foregroundPackage = '';
   String lastPublishedPackage = '';
 
+  // Diagnostik Tahap 1 (tanpa data rahasia).
+  String? presencePhase; // 'connecting' | 'sending' | null
+  String connStatus = 'Disconnected';
+  String connError = '';
+  bool? lastPresenceOk; // null = belum pernah
+  DateTime? lastPresenceAt;
+  String lastSentType = '';
+  String lastSentName = '';
+
   bool get hasToken => _hasToken;
   bool _hasToken = false;
 
@@ -181,11 +190,20 @@ class PresenceStore extends ChangeNotifier {
 
   /// Mengembalikan (ok, pesanError). Login wajib sebelum diterbitkan.
   Future<({bool ok, String? error})> testPayload(PresencePayload payload) async {
+    lastSentType = payload.type.label;
+    lastSentName = payload.name;
+    presencePhase = 'connecting';
     final error = await ensureSession();
-    if (error != null) return (ok: false, error: error);
+    if (error != null) {
+      presencePhase = null;
+      return (ok: false, error: error);
+    }
+    presencePhase = 'sending';
     final ok = await _discord.testPresence(payload);
-    if (ok) return (ok: true, error: null);
+    presencePhase = null;
     final status = await _discord.authStatusJson();
+    _applyDiagnostics(status);
+    if (ok) return (ok: true, error: null);
     final cause = (status['presenceError'] as String? ?? '').trim();
     return (
       ok: false,
@@ -193,6 +211,44 @@ class PresenceStore extends ChangeNotifier {
           '${cause.isEmpty ? 'Discord tidak membalas' : cause} '
           '(koneksi: ${status['status']})',
     );
+  }
+
+  /// Segarkan data diagnostik dari native (dipakai timer Beranda).
+  Future<void> refreshDiagnostics() async {
+    final status = await _discord.authStatusJson();
+    _applyDiagnostics(status);
+  }
+
+  void _applyDiagnostics(Map<String, dynamic> status) {
+    connStatus = status['status'] as String? ?? 'Disconnected';
+    connError = (status['connError'] as String? ?? '').trim();
+    final ok = (status['presenceOk'] as num?)?.toInt();
+    if (ok == 1) {
+      lastPresenceOk = true;
+    } else if (ok == 0) {
+      lastPresenceOk = false;
+    }
+    final at = (status['presenceAt'] as num?)?.toInt() ?? 0;
+    if (at > 0) lastPresenceAt = DateTime.fromMillisecondsSinceEpoch(at);
+    notifyListeners();
+  }
+
+  /// Laporan diagnostik untuk disalin (tanpa token/rahasia).
+  String diagnosticsReport() {
+    final buf = StringBuffer()
+      ..writeln('MyPresence — Diagnostik Tahap 1')
+      ..writeln('Build: ${sdkAvailable ? 'FULL' : 'PREVIEW'}')
+      ..writeln('Application ID: $discordAppId')
+      ..writeln('Discord terpasang: $discordInstalled')
+      ..writeln('Internet: $isOnline')
+      ..writeln('setEngineActivity: $engineActivitySet')
+      ..writeln('Token tersimpan: $_hasToken')
+      ..writeln('Status koneksi: $connStatus')
+      ..writeln('Error koneksi terakhir: ${connError.isEmpty ? '—' : connError}')
+      ..writeln(
+          'UpdateRichPresence terakhir: ${lastPresenceOk == null ? 'belum pernah' : (lastPresenceOk! ? 'BERHASIL' : 'GAGAL')}${lastPresenceAt != null ? ' pada ${lastPresenceAt!.toIso8601String()}' : ''}')
+      ..writeln('Activity terakhir yang dikirim: $lastSentType "$lastSentName"');
+    return buf.toString();
   }
 
   Future<void> clearPresence() async {

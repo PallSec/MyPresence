@@ -40,6 +40,11 @@ class MainActivity : FlutterActivity() {
 
     private val native = DiscordNative()
 
+    // Thread latar untuk panggilan native yang memblokir (native menunggu
+    // callback UpdateRichPresence hingga ~3 detik): thread utama Flutter
+    // tidak boleh diblokir.
+    private val discordIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     private var pendingExportContent: String? = null
     private var lastImportResult: String? = null
     private var lastImportDone = false
@@ -119,21 +124,30 @@ class MainActivity : FlutterActivity() {
                     if (p == null) {
                         result.error("bad_args", "testPresence butuh map", null)
                     } else {
-                        val ok = native.updatePresence(
-                            DiscordNative.Presence(
-                                type = (p["type"] as? Number)?.toInt() ?: 0,
-                                name = p["name"] as? String ?: "",
-                                details = p["details"] as? String ?: "",
-                                state = p["state"] as? String ?: "",
-                                largeImage = p["largeImage"] as? String ?: "",
-                                largeText = p["largeText"] as? String ?: "",
-                                smallImage = p["smallImage"] as? String ?: "",
-                                smallText = p["smallText"] as? String ?: "",
-                                startMillis = (p["startMillis"] as? Number)?.toLong() ?: 0L,
-                                buttons = buttonsFrom(p["buttons"]),
-                            )
-                        )
-                        result.success(ok)
+                        // nativeUpdatePresence memblokir hingga ~3 detik
+                        // menunggu callback; jalankan di thread latar.
+                        discordIo.execute {
+                            try {
+                                val ok = native.updatePresence(
+                                    DiscordNative.Presence(
+                                        type = (p["type"] as? Number)?.toInt() ?: 0,
+                                        name = p["name"] as? String ?: "",
+                                        details = p["details"] as? String ?: "",
+                                        state = p["state"] as? String ?: "",
+                                        largeImage = p["largeImage"] as? String ?: "",
+                                        largeText = p["largeText"] as? String ?: "",
+                                        smallImage = p["smallImage"] as? String ?: "",
+                                        smallText = p["smallText"] as? String ?: "",
+                                        startMillis = (p["startMillis"] as? Number)?.toLong() ?: 0L,
+                                        buttons = buttonsFrom(p["buttons"]),
+                                    )
+                                )
+                                result.success(ok)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "testPresence gagal: ${e.message}")
+                                result.error("native_error", e.message ?: "testPresence gagal", null)
+                            }
+                        }
                     }
                 }
                 "clearPresence" -> {

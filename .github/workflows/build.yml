@@ -42,6 +42,8 @@ on:
     paths:
       - 'lib/**'
       - 'android/**'
+      - 'shaders/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - '.github/workflows/build.yml'
 
@@ -610,13 +612,13 @@ jobs:
             echo "### Logcat emulator: run ${{ github.run_number }} (x86_64, API 34)"
             echo ""
             echo '```'
-            head -n 300 emulator-logcat-filtered.txt
+            head -n 120 emulator-logcat-filtered.txt
             echo '```'
-            if grep -qE 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt 2>/dev/null; then
+            if grep -qE 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|Process: id\.mypresence\.app|id\.mypresence\.app.*has died' emulator-logcat.txt 2>/dev/null; then
               echo ""
               echo "### Temuan crash / Flutter exception"
               echo '```'
-              grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' emulator-logcat.txt | head -20
+              grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|Process: id\.mypresence\.app|id\.mypresence\.app.*has died' emulator-logcat.txt | head -20
               echo '```'
             fi
             if [ -f emulator-boot.log ]; then

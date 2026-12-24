@@ -61,8 +61,14 @@ std::atomic<bool> g_pumpRunning{false};
 uint64_t g_appId = 0;
 
 // Hasil UpdateRichPresence terakhir: 0=pending, 1=sukses, -1=gagal.
+// g_lastPresenceOk/g_lastPresenceAt (epoch ms) untuk kartu Diagnostik.
 std::atomic<int> g_updateResult{0};
+std::atomic<int> g_lastPresenceOk{-1}; // -1=belum pernah, 1=sukses, 0=gagal
+std::atomic<int64_t> g_lastPresenceAt{0};
 std::string g_lastError;
+// Error koneksi terakhir dari callback status (Error + errorDetail).
+std::mutex g_connMutex;
+std::string g_lastConnError;
 
 // State OAuth PKCE.
 std::mutex g_authMutex;
@@ -209,9 +215,23 @@ bool initClient(uint64_t appId) {
             // OnStatusChanged(status, error, errorDetail) — lihat
             // discordpp::Client::OnStatusChanged di referensi header.
             g_client->SetStatusChangedCallback(
-                [](discordpp::Client::Status status, discordpp::Client::Error,
-                   int32_t) {
+                [](discordpp::Client::Status status, discordpp::Client::Error error,
+                   int32_t errorDetail) {
                     g_statusCode.store(static_cast<int>(status));
+                    if (error != discordpp::Client::Error::None) {
+                        std::lock_guard<std::mutex> lock(g_connMutex);
+                        g_lastConnError =
+                            discordpp::Client::ErrorToString(error) + " (" +
+                            std::to_string(errorDetail) + ")";
+                        MP_LOGW("Status berubah ke %s, error: %s",
+                                statusToString(static_cast<int>(status)).c_str(),
+                                g_lastConnError.c_str());
+                    } else {
+                        std::lock_guard<std::mutex> lock(g_connMutex);
+                        g_lastConnError.clear();
+                        MP_LOGI("Status berubah ke %s",
+                                statusToString(static_cast<int>(status)).c_str());
+                    }
                 });
             // TokenExpirationCallback adalah Function<void()>.
             g_client->SetTokenExpirationCallback([]() {
@@ -345,17 +365,26 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
         cursor = end + 1;
     }
 
+    // Thread pompa bisa berhenti bila service dihentikan (stopPump).
+    // Pastikan hidup lagi agar callback di bawah benar-benar diproses.
+    startPump();
     MP_LOGI("UpdateRichPresence dikirim (status=%d, type=%d)", g_statusCode.load(), static_cast<int>(type));
     g_updateResult.store(0);
     {
         std::lock_guard<std::mutex> lock(g_authMutex);
         g_lastError.clear();
     }
-    g_client->UpdateRichPresence(activity, [](discordpp::ClientResult result) {
+    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    g_client->UpdateRichPresence(activity, [nowMs](discordpp::ClientResult result) {
         if (result.Successful()) {
             g_updateResult.store(1);
+            g_lastPresenceOk.store(1);
+            g_lastPresenceAt.store(nowMs);
         } else {
             g_updateResult.store(-1);
+            g_lastPresenceOk.store(0);
+            g_lastPresenceAt.store(nowMs);
             // ClientResult::Error() mengembalikan string; jangan log token.
             std::lock_guard<std::mutex> lock(g_authMutex);
             g_lastError = describeError("UpdateRichPresence", result);
@@ -446,10 +475,18 @@ Java_id_mypresence_app_DiscordNative_nativeAuthStatus(JNIEnv* env, jclass) {
         state = g_authState;
         error = g_authError;
     }
+    std::string connError;
+    {
+        std::lock_guard<std::mutex> lock(g_connMutex);
+        connError = g_lastConnError;
+    }
     std::string json = "{\"state\":\"" + jsonEscape(state) +
                        "\",\"error\":\"" + jsonEscape(error) +
                        "\",\"presenceError\":\"" + jsonEscape(presenceError) +
-                       "\",\"status\":\"" + statusToString(g_statusCode.load()) + "\"}";
+                       "\",\"status\":\"" + statusToString(g_statusCode.load()) +
+                       "\",\"connError\":\"" + jsonEscape(connError) +
+                       "\",\"presenceOk\":" + std::to_string(g_lastPresenceOk.load()) +
+                       ",\"presenceAt\":" + std::to_string(g_lastPresenceAt.load()) + "}";
     return stdToJstring(env, json);
 }
 
