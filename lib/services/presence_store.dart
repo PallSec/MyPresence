@@ -366,8 +366,7 @@ class PresenceStore extends ChangeNotifier {
             return 'Pembaruan sesi gagal. Masuk lagi di tab Akun.';
           }
           await _storeTokens(tokens);
-          await _discord.restoreToken(tokens['accessToken'] as String);
-          return null;
+          return _connectAndWait(tokens['accessToken'] as String, force: true);
         }
         if (next['state'] == 'error') {
           // Refresh token tidak lagi berlaku (dicabut/kedaluwarsa):
@@ -382,8 +381,28 @@ class PresenceStore extends ChangeNotifier {
       }
       return 'Pembaruan sesi belum selesai. Coba lagi sebentar lagi.';
     }
-    await _discord.restoreToken(access);
-    return null;
+    return _connectAndWait(access);
+  }
+
+  /// Presence hanya boleh dikirim setelah koneksi berstatus Ready.
+  Future<String?> _connectAndWait(String access, {bool force = false}) async {
+    var status = await _discord.authStatusJson();
+    final current = status['status'];
+    if (!force && current == 'Ready') return null;
+    if (force || (current != 'Connecting' && current != 'Connected')) {
+      if (!await _discord.restoreToken(access)) {
+        return 'Tidak bisa memulai koneksi ke Discord.';
+      }
+    }
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      status = await _discord.authStatusJson();
+      if (status['status'] == 'Ready') return null;
+      if (status['state'] == 'error') {
+        return 'Koneksi gagal: ${status['error'] ?? 'tidak diketahui'}';
+      }
+    }
+    return 'Belum terhubung ke Discord (status: ${status['status']}).';
   }
 
   Future<void> restoreSavedToken() async {
