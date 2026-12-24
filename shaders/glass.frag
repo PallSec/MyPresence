@@ -1,4 +1,5 @@
-#version 320 es
+#version 460 core
+#include <flutter/runtime_effect.glsl>
 precision highp float;
 
 // Lapisan kaca: pembiasan di tepi (rim terang), pantulan cahaya
@@ -21,7 +22,7 @@ float roundedBoxSdf(vec2 p, vec2 b, float r) {
 }
 
 void main() {
-  vec2 fragCoord = gl_FragCoord.xy;
+  vec2 fragCoord = FlutterFragCoord().xy;
   vec2 p = fragCoord - 0.5 * uSize;
   float d = roundedBoxSdf(p, 0.5 * uSize - vec2(1.0), uRadius);
   // Tanpa discard (tidak didukung semua jalur SkSL): alpha diatur
@@ -37,13 +38,12 @@ void main() {
   float along = dot((fragCoord / uSize - 0.5), dir);
   float band = smoothstep(0.55, 0.0, abs(along - 0.08)) * 0.5;
 
-  vec3 col = uColor.rgb;
-  float a = uColor.a * uOpacity;
-  col += vec3(1.0) * (edge * 0.10 + rim * 0.18);
-  col += vec3(1.0) * band * 0.06;
-  // Fringe kromatik tipis di tepi (pembiasan cahaya).
-  col.r += edge * 0.03;
-  col.b -= edge * 0.02;
+  // Lapisan tipis saja: alpha rendah dan warna premultiplied.
+  float a = uColor.a * uOpacity *
+      (0.02 + edge * 0.10 + rim * 0.18 + band * 0.06);
+  a = clamp(a, 0.0, 1.0) * inside;
+  vec3 col = clamp(uColor.rgb + vec3(edge * 0.03, 0.0, -edge * 0.02),
+                   0.0, 1.0);
 
-  fragColor = vec4(col, a * inside);
+  fragColor = vec4(col * a, a);
 }
