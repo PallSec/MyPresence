@@ -108,17 +108,23 @@ for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kemb
   x=$(( WIDTH * (2 * idx + 1) / 10 ))
   echo "Mengetuk tab $idx di ($x, $NAV_Y)..."
   adb shell input tap "$x" "$NAV_Y"
-  sleep 2
-  h=$(shot "$name")
-  sz=$(stat -c%s "$OUT_DIR/${name}.png" 2>/dev/null || echo 0)
-  if [ "$sz" -lt 100000 ]; then
-    echo "::error::Screenshot tab $idx ($name) hanya ${sz} byte — kemungkinan masih splash."
-    exit 1
-  fi
-  if [ "$h" = "$prev_hash" ]; then
-    echo "::error::Screenshot tab $idx ($name) identik dengan tab sebelumnya — tidak berpindah."
-    exit 1
-  fi
+  # Emulator swiftshader lambat: halaman bisa tertunda (termasuk dialog
+  # ANR sesekali). Polling sampai screenshot berubah, maks 12 detik.
+  h="$prev_hash"
+  for i in $(seq 1 12); do
+    sleep 1
+    adb exec-out screencap -p > "$OUT_DIR/${name}.png" 2>/dev/null || true
+    h=$(md5sum "$OUT_DIR/${name}.png" 2>/dev/null | cut -d' ' -f1)
+    sz=$(stat -c%s "$OUT_DIR/${name}.png" 2>/dev/null || echo 0)
+    if [ "$h" != "$prev_hash" ] && [ "$sz" -ge 100000 ]; then
+      echo "  tab $idx berubah setelah $i detik (${sz} byte)."
+      break
+    fi
+    if [ "$i" -eq 12 ]; then
+      echo "::error::Screenshot tab $idx ($name) tidak berubah dalam 12 detik — tab tidak berpindah."
+      exit 1
+    fi
+  done
   prev_hash="$h"
 done
 
