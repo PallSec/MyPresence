@@ -184,7 +184,15 @@ class PresenceStore extends ChangeNotifier {
     final error = await ensureSession();
     if (error != null) return (ok: false, error: error);
     final ok = await _discord.testPresence(payload);
-    return (ok: ok, error: ok ? null : 'Gagal mengirim ke Discord. Periksa status koneksi di bawah.');
+    if (ok) return (ok: true, error: null);
+    final status = await _discord.authStatusJson();
+    final cause = (status['presenceError'] as String? ?? '').trim();
+    return (
+      ok: false,
+      error: 'Gagal mengirim: '
+          '${cause.isEmpty ? 'Discord tidak membalas' : cause} '
+          '(koneksi: ${status['status']})',
+    );
   }
 
   Future<void> clearPresence() async {
