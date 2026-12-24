@@ -61,18 +61,22 @@ adb logcat -c
 
 echo "Menjalankan aplikasi..."
 adb shell am start -n "$MAIN"
-# Tunggu splash hilang: polling screenshot sampai ukurannya berubah
-# dari splash (logo putih) — splash jauh lebih kecil dari UI.
-prev_hash=""
-for i in $(seq 1 24); do
+# Tunggu splash hilang: UI nyata jauh lebih besar (~600 KB+) daripada
+# splash (~40 KB). Perubahan hash saja tidak cukup — splash juga
+# berubah (jam, notifikasi). Maks 90 detik.
+for i in $(seq 1 30); do
   sleep 3
   adb exec-out screencap -p > "$OUT_DIR/01-beranda.png" 2>/dev/null || true
-  h=$(md5sum "$OUT_DIR/01-beranda.png" 2>/dev/null | cut -d' ' -f1)
-  if [ -n "$h" ] && [ "$h" != "$prev_hash" ] && [ "$i" -ge 3 ]; then
-    echo "Splash hilang setelah $((i * 3)) detik (hash berubah)."
+  sz=$(stat -c%s "$OUT_DIR/01-beranda.png" 2>/dev/null || echo 0)
+  echo "  polling $i: ukuran=${sz} byte"
+  if [ "$sz" -gt 200000 ]; then
+    echo "Splash hilang setelah $((i * 3)) detik (UI ter-render)."
     break
   fi
-  prev_hash="$h"
+  if [ "$i" -eq 30 ]; then
+    echo "::error::UI tidak ter-render dalam 90 detik (screenshot masih splash)."
+    exit 1
+  fi
 done
 echo "Screenshot: $OUT_DIR/01-beranda.png ($(du -h "$OUT_DIR/01-beranda.png" 2>/dev/null | cut -f1))"
 
@@ -106,6 +110,11 @@ for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kemb
   adb shell input tap "$x" "$NAV_Y"
   sleep 2
   h=$(shot "$name")
+  sz=$(stat -c%s "$OUT_DIR/${name}.png" 2>/dev/null || echo 0)
+  if [ "$sz" -lt 100000 ]; then
+    echo "::error::Screenshot tab $idx ($name) hanya ${sz} byte — kemungkinan masih splash."
+    exit 1
+  fi
   if [ "$h" = "$prev_hash" ]; then
     echo "::error::Screenshot tab $idx ($name) identik dengan tab sebelumnya — tidak berpindah."
     exit 1
