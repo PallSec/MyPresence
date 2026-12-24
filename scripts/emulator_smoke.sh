@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Smoke test MyPresence di emulator x86_64 (GitHub Actions).
 #
-# Instal APK, buka semua tab, tekan "Hubungkan" di Akun, lalu simpan
-# screenshot + logcat. GAGAL bila ada crash atau Flutter exception.
-# Token tidak pernah dicetak: log native hanya mencatat
-# keberhasilan/gagal operasi auth.
+# Instal APK, tunggu splash hilang, ketuk tiap tab nav bar berdasarkan
+# koordinat segmen (hierarki uiautomator Flutter tidak memuat teks),
+# lalu tekan "Hubungkan" di Akun. GAGAL bila:
+#  - screenshot tab identik dengan tab sebelumnya (tidak berpindah),
+#  - crash / Flutter exception di logcat.
+#
+# Catatan: emulator tidak bisa menguji login Discord asli (tidak ada
+# aplikasi Discord) — ini hanya membuktikan UI terbuka dan stabil.
 #
 # Env:
-#   APK_PATH  jalur APK (default: *.apk pertama di dist/)
+#   APK_PATH  jalur APK (default: *.apk pertama di dist/ atau apk/)
 #   OUT_DIR   folder screenshot (default: screenshots)
 #   LOG_FILE  file logcat penuh (default: emulator-logcat.txt)
 set -euo pipefail
@@ -57,70 +61,72 @@ adb logcat -c
 
 echo "Menjalankan aplikasi..."
 adb shell am start -n "$MAIN"
-sleep 5
-adb shell dumpsys activity activities 2>/dev/null | grep -m1 'mResumedActivity\|topResumedActivity' || true
+# Tunggu splash hilang: polling screenshot sampai ukurannya berubah
+# dari splash (logo putih) — splash jauh lebih kecil dari UI.
+prev_hash=""
+for i in $(seq 1 24); do
+  sleep 3
+  adb exec-out screencap -p > "$OUT_DIR/01-beranda.png" 2>/dev/null || true
+  h=$(md5sum "$OUT_DIR/01-beranda.png" 2>/dev/null | cut -d' ' -f1)
+  if [ -n "$h" ] && [ "$h" != "$prev_hash" ] && [ "$i" -ge 3 ]; then
+    echo "Splash hilang setelah $((i * 3)) detik (hash berubah)."
+    break
+  fi
+  prev_hash="$h"
+done
+echo "Screenshot: $OUT_DIR/01-beranda.png ($(du -h "$OUT_DIR/01-beranda.png" 2>/dev/null | cut -f1))"
+
+# Ukuran layar & kepadatan untuk koordinat nav bar.
+read -r WIDTH HEIGHT < <(adb shell wm size | awk '/Physical size:/ {print $3}' | tr 'x' ' ')
+read -r DENSITY < <(adb shell wm density | awk '/Physical density:/ {print $3}')
+echo "Layar: ${WIDTH}x${HEIGHT}, density=$DENSITY"
+if [ -z "${WIDTH:-}" ] || [ -z "${HEIGHT:-}" ]; then
+  echo "::error::Gagal membaca ukuran layar."
+  exit 1
+fi
+# Nav bar kapsul: bottom 14dp, tinggi ~68dp → tengah di HEIGHT - 48dp.
+NAV_Y=$(( HEIGHT - 48 * DENSITY / 160 ))
+echo "NAV_Y=$NAV_Y"
 
 shot() {
   local name="$1"
   adb exec-out screencap -p > "$OUT_DIR/${name}.png"
-  echo "Screenshot: $OUT_DIR/${name}.png ($(du -h "$OUT_DIR/${name}.png" | cut -f1))"
+  echo "Screenshot: $OUT_DIR/${name}.png ($(du -h "$OUT_DIR/${name}.png" | cut -f1))" >&2
+  md5sum "$OUT_DIR/${name}.png" | cut -d' ' -f1
 }
 
-# Temukan node teks di hierarki UI dan ketuk tengah bounds-nya.
-# Mengembalikan 1 bila teks tidak ditemukan.
-tap_text() {
-  local wanted="$1"
-  adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
-  adb shell cat /sdcard/window_dump.xml > /tmp/window_dump.xml || {
-    echo "Gagal dump hierarki UI untuk '${wanted}'."; return 1; }
-  local coords
-  coords="$(python3 - "$wanted" <<'PY'
-import re, sys, xml.etree.ElementTree as ET
-wanted = sys.argv[1]
-tree = ET.parse('/tmp/window_dump.xml')
-for node in tree.iter('node'):
-    text = node.get('text', '')
-    if text == wanted or wanted in text:
-        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
-        if m:
-            x1, y1, x2, y2 = map(int, m.groups())
-            print(f"{(x1 + x2) // 2} {(y1 + y2) // 2}")
-            break
-PY
-)"
-  if [ -z "$coords" ]; then
-    echo "Teks '${wanted}' tidak ditemukan di layar."
-    return 1
-  fi
-  echo "Mengetuk '${wanted}' di $coords"
-  adb shell input tap $coords
-}
-
-shot 01-beranda
-# Saat menyusut, label nav hilang; hierarki tetap berisi node teksnya
-# bila tidak menyusut. Ketuk ikon via teks label; bila gagal, coba lagi
-# setelah gulir ke atas (tap area atas layar).
-for pair in "Aplikasi:02-aplikasi" "Pengaturan:03-pengaturan" "Izin:04-izin" "Akun:05-akun"; do
-  label="${pair%%:*}"
-  name="${pair##*:}"
-  tap_text "$label" || {
-    echo "Label nav '${label}' tak terlihat (nav menyusut?) — gulir ke atas lalu coba lagi."
-    adb shell input swipe 540 900 540 300 300
-    sleep 1
-    tap_text "$label" || echo "::warning::Tidak bisa membuka tab ${label}."
-  }
+prev_hash=$(md5sum "$OUT_DIR/01-beranda.png" | cut -d' ' -f1)
+# Ketuk segmen nav bar (0=Beranda, 1=Aplikasi, 2=Pengaturan, 3=Izin, 4=Akun).
+# Screenshot harus berubah: identik berarti tab tidak berpindah.
+for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kembali-beranda"; do
+  idx="${spec%%:*}"
+  name="${spec##*:}"
+  x=$(( WIDTH * (2 * idx + 1) / 10 ))
+  echo "Mengetuk tab $idx di ($x, $NAV_Y)..."
+  adb shell input tap "$x" "$NAV_Y"
   sleep 2
-  shot "$name"
+  h=$(shot "$name")
+  if [ "$h" = "$prev_hash" ]; then
+    echo "::error::Screenshot tab $idx ($name) identik dengan tab sebelumnya — tidak berpindah."
+    exit 1
+  fi
+  prev_hash="$h"
 done
 
-echo "Menekan Hubungkan di tab Akun..."
-if tap_text "Hubungkan dengan Discord"; then
-  sleep 3
-  shot 06-akun-hubungkan
-else
-  echo "::warning::Tombol 'Hubungkan dengan Discord' tidak ditemukan."
-  shot 06-akun-hubungkan
-fi
+# Akun sudah terbuka (tab terakhir di atas adalah Akun? tidak — loop
+# diakhiri dengan kembali ke Beranda). Buka Akun lagi, lalu tekan
+# "Hubungkan dengan Discord" di tengah layar setelah gulir ke atas.
+adb shell input tap $(( WIDTH * 9 / 10 )) "$NAV_Y"
+sleep 2
+shot 07-akun-lagi >/dev/null
+adb shell input swipe $(( WIDTH / 2 )) 300 $(( WIDTH / 2 )) 1600 300
+sleep 1
+# Tombol Hubungkan berada di tengah kartu Akun; ketuk posisi tengah
+# layar. Bila tidak mengenai tombol, screenshot tetap berguna dan job
+# tidak gagal (login asli tidak dapat diuji di emulator).
+adb shell input tap $(( WIDTH / 2 )) $(( HEIGHT * 55 / 100 ))
+sleep 3
+shot 08-akun-hubungkan >/dev/null
 
 adb shell am force-stop "$PKG" || true
 

@@ -42,6 +42,8 @@ on:
     paths:
       - 'lib/**'
       - 'android/**'
+      - 'shaders/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - '.github/workflows/build.yml'
 

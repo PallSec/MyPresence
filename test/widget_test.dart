@@ -142,6 +142,24 @@ void main() {
     expect(find.text('Beranda'), findsWidgets);
   });
 
+  testWidgets('Kartu Diagnostik dapat dibuka dan disalin', (tester) async {
+    await pumpApp(tester, loggedIn: true);
+    await tester.scrollUntilVisible(
+      find.text('Diagnostik'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Diagnostik'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Salin diagnostik'), findsOneWidget);
+    expect(find.text('Status koneksi'), findsOneWidget);
+    expect(find.text('UpdateRichPresence terakhir'), findsOneWidget);
+    await tester.tap(find.text('Salin diagnostik'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Diagnostik disalin. Tempel (paste) untuk mengirimnya.'),
+        findsOneWidget);
+  });
+
   testWidgets('PresencePreview menampilkan tipe dan teks', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
