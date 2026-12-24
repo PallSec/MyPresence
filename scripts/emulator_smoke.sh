@@ -101,35 +101,98 @@ shot() {
 
 prev_hash=$(md5sum "$OUT_DIR/01-beranda.png" | cut -d' ' -f1)
 # Ketuk segmen nav bar (0=Beranda, 1=Aplikasi, 2=Pengaturan, 3=Izin, 4=Akun).
-# Screenshot harus berubah: identik berarti tab tidak berpindah.
+# Verifikasi lewat posisi indikator nav bar pada screenshot (latar
+# gradien beranimasi membuat hash selalu berubah, jadi hash tidak
+# bisa dipakai membuktikan perpindahan tab).
+verify_nav() {
+  # $1 = file png, $2 = indeks yang diharapkan
+  python3 - "$1" "$2" "$WIDTH" "$NAV_Y" <<'PY'
+import struct, sys, zlib
+
+path, expected, width, nav_y = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+data = open(path, 'rb').read()
+assert data[:8] == b'\x89PNG\r\n\x1a\n', 'bukan PNG'
+pos = 8
+idat = b''
+w = h = None
+bit_depth = color_type = None
+while pos < len(data):
+    length, kind = struct.unpack('>I4s', data[pos:pos + 8]); pos += 8
+    chunk = data[pos:pos + length]; pos += length + 4
+    if kind == b'IHDR':
+        w, h, bit_depth, color_type = struct.unpack('>IIBB', chunk[:10])
+        assert bit_depth == 8, f'bit depth {bit_depth} tidak didukung'
+    elif kind == b'IDAT':
+        idat += chunk
+    elif kind == b'IEND':
+        break
+channels = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+raw = zlib.decompress(idat)
+stride = w * channels
+rows = []
+prev = bytearray(stride)
+off = 0
+for y in range(h):
+    filt = raw[off]; off += 1
+    line = bytearray(raw[off:off + stride]); off += stride
+    for x in range(stride):
+        left = line[x - channels] if x >= channels else 0
+        up = prev[x]
+        ul = prev[x - channels] if x >= channels else 0
+        if filt == 1:
+            line[x] = (line[x] + left) & 0xFF
+        elif filt == 2:
+            line[x] = (line[x] + up) & 0xFF
+        elif filt == 3:
+            line[x] = (line[x] + (left + up) // 2) & 0xFF
+        elif filt == 4:
+            p = left + up - ul
+            pa, pb, pc = abs(p - left), abs(p - up), abs(p - ul)
+            pred = left if (pa <= pb and pa <= pc) else (up if pb <= pc else ul)
+            line[x] = (line[x] + pred) & 0xFF
+    rows.append(line)
+    prev = line
+if nav_y >= h:
+    nav_y = h - 1
+line = rows[nav_y]
+means = []
+for seg in range(5):
+    x1, x2 = width * seg // 5, width * (seg + 1) // 5
+    total = 0
+    count = 0
+    for x in range(x1, x2):
+        r, g, b = line[x * channels], line[x * channels + 1], line[x * channels + 2]
+        total += (r + g + b) // 3
+        count += 1
+    means.append(total // max(count, 1))
+best = max(range(5), key=lambda i: means[i])
+print(f'segmen terpilih (terang): {best} (rata-rata: {means})')
+sys.exit(0 if best == expected else 1)
+PY
+}
+
+# Ketuk segmen nav bar lalu polling sampai indikator menunjukkan
+# segmen yang diharapkan (maks 15 detik; emulator lambat).
 for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kembali-beranda"; do
   idx="${spec%%:*}"
   name="${spec##*:}"
   x=$(( WIDTH * (2 * idx + 1) / 10 ))
   echo "Mengetuk tab $idx di ($x, $NAV_Y)..."
   adb shell input tap "$x" "$NAV_Y"
-  # Emulator swiftshader lambat: halaman bisa tertunda (termasuk dialog
-  # ANR sesekali). Polling sampai screenshot berubah, maks 12 detik.
-  h="$prev_hash"
-  for i in $(seq 1 12); do
+  ok=0
+  for i in $(seq 1 15); do
     sleep 1
     adb exec-out screencap -p > "$OUT_DIR/${name}.png" 2>/dev/null || true
-    h=$(md5sum "$OUT_DIR/${name}.png" 2>/dev/null | cut -d' ' -f1)
-    sz=$(stat -c%s "$OUT_DIR/${name}.png" 2>/dev/null || echo 0)
-    if [ "$h" != "$prev_hash" ] && [ "$sz" -ge 100000 ]; then
-      # Beri waktu transisi (AnimatedSwitcher) selesai, lalu ambil
-      # screenshot final yang sudah menetap.
-      sleep 2
-      adb exec-out screencap -p > "$OUT_DIR/${name}.png" 2>/dev/null || true
-      echo "  tab $idx berubah setelah $i detik (${sz} byte), screenshot final diambil."
+    if verify_nav "$OUT_DIR/${name}.png" "$idx"; then
+      ok=1
+      echo "  tab $idx terverifikasi setelah $i detik."
       break
     fi
-    if [ "$i" -eq 12 ]; then
-      echo "::error::Screenshot tab $idx ($name) tidak berubah dalam 12 detik — tab tidak berpindah."
-      exit 1
-    fi
   done
-  prev_hash="$h"
+  if [ "$ok" != "1" ]; then
+    echo "::error::Tab $idx tidak terverifikasi (indikator tidak pindah) — lihat $name.png."
+    exit 1
+  fi
 done
 
 # Akun sudah terbuka (tab terakhir di atas adalah Akun? tidak — loop
