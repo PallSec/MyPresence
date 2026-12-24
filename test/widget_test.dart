@@ -149,9 +149,9 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    // Ketuk InkWell header kartu (bukan Text-nya: hit-test Text
-    // sering meleset di atas lapisan kaca).
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+    // Gulir jauh ke atas agar header tidak tertutup nav bar melayang,
+    // lalu ketuk InkWell header kartu.
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.byType(InkWell));
     await tester.pump(const Duration(milliseconds: 200));
