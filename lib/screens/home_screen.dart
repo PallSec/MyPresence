@@ -45,8 +45,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  // Waktu mulai tetap; diperbarui hanya saat tombol uji ditekan.
+  int _testStart = DateTime.now().millisecondsSinceEpoch;
+
   PresencePayload _testPayload() {
-    final now = DateTime.now().millisecondsSinceEpoch;
     return PresencePayload(
       type: _testType,
       name: 'MyPresence',
@@ -54,7 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
       state: 'Tahap 1 — uji foreground service',
       largeImage: store.global.defaultLargeImage,
       largeText: 'MyPresence',
-      startMillis: now,
+      startMillis: _testStart,
     );
   }
 
@@ -68,6 +70,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _busy = true;
       _lastResult = null;
+      _testStart = DateTime.now().millisecondsSinceEpoch;
     });
     final result = await store.testPayload(_testPayload());
     if (!mounted) return;
