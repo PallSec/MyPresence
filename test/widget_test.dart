@@ -149,6 +149,9 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
+    // Pastikan header kartu benar-benar di tengah layar sebelum mengetuk.
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.text('Diagnostik'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Salin diagnostik'), findsOneWidget);
