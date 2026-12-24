@@ -149,10 +149,11 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    // Pastikan header kartu benar-benar di tengah layar sebelum mengetuk.
+    // Ketuk InkWell header kartu (bukan Text-nya: hit-test Text
+    // sering meleset di atas lapisan kaca).
     await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('Diagnostik'));
+    await tester.tap(find.byType(InkWell));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Salin diagnostik'), findsOneWidget);
     expect(find.text('Status koneksi'), findsOneWidget);
