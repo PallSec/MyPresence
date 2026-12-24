@@ -149,11 +149,12 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    // Gulir jauh ke atas agar header tidak tertutup nav bar melayang,
-    // lalu ketuk InkWell header kartu.
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -500));
+    await tester.ensureVisible(find.text('Diagnostik'));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byType(InkWell));
+    // Angkat header dari tepi bawah (nav bar melayang menutupi tepi).
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -250));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Diagnostik'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Salin diagnostik'), findsOneWidget);
     expect(find.text('Status koneksi'), findsOneWidget);
