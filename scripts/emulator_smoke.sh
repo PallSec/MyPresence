@@ -217,8 +217,11 @@ adb logcat -d > "$LOG_FILE"
 grep -iE 'MyPresence|Flutter|FATAL|EXCEPTION|AndroidRuntime' "$LOG_FILE" > "${LOG_FILE%.txt}-filtered.txt" || true
 echo "Logcat: $LOG_FILE ($(wc -l < "$LOG_FILE") baris)"
 
-echo "Memeriksa crash / Flutter exception..."
-if grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|has died' "$LOG_FILE" | head -20; then
+echo "Memeriksa crash / Flutter exception (hanya proses MyPresence)..."
+# 'has died' dibatasi ke id.mypresence.app: proses sistem lain
+# (mis. com.android.externalstorage) mati di logcat emulator adalah
+# normal dan bukan kegagalan aplikasi.
+if grep -E 'FATAL EXCEPTION|EXCEPTION CAUGHT|RenderBox|infinite size|Process: id\.mypresence\.app|id\.mypresence\.app.*has died' "$LOG_FILE" | head -20; then
   echo "::error::Crash atau Flutter exception ditemukan di logcat."
   exit 1
 fi
