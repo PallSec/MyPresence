@@ -56,6 +56,8 @@ namespace {
 
 #if MY_PRESENCE_HAS_SDK
 std::shared_ptr<discordpp::Client> g_client;
+// Client tanpa Connect(): mengirim presence lewat RPC ke aplikasi Discord di HP.
+std::shared_ptr<discordpp::Client> g_rpcClient;
 std::thread g_pumpThread;
 std::atomic<bool> g_pumpRunning{false};
 uint64_t g_appId = 0;
@@ -369,35 +371,59 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
     // Pastikan hidup lagi agar callback di bawah benar-benar diproses.
     startPump();
     MP_LOGI("UpdateRichPresence dikirim (status=%d, type=%d)", g_statusCode.load(), static_cast<int>(type));
-    g_updateResult.store(0);
     {
         std::lock_guard<std::mutex> lock(g_authMutex);
         g_lastError.clear();
     }
     auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    g_client->UpdateRichPresence(activity, [nowMs](discordpp::ClientResult result) {
-        if (result.Successful()) {
-            g_updateResult.store(1);
-            g_lastPresenceOk.store(1);
-            g_lastPresenceAt.store(nowMs);
-        } else {
-            g_updateResult.store(-1);
-            g_lastPresenceOk.store(0);
-            g_lastPresenceAt.store(nowMs);
-            // ClientResult::Error() mengembalikan string; jangan log token.
-            std::lock_guard<std::mutex> lock(g_authMutex);
-            g_lastError = describeError("UpdateRichPresence", result);
-            MP_LOGW("%s", g_lastError.c_str());
+
+    // Hasil tiap percobaan disimpan terpisah agar callback yang terlambat
+    // tidak menimpa hasil percobaan berikutnya.
+    auto send = [&activity](const std::shared_ptr<discordpp::Client>& client,
+                            std::string& error) -> bool {
+        auto state = std::make_shared<std::atomic<int>>(0);
+        auto message = std::make_shared<std::string>();
+        client->UpdateRichPresence(activity, [state, message](discordpp::ClientResult result) {
+            if (result.Successful()) {
+                state->store(1);
+            } else {
+                *message = describeError("UpdateRichPresence", result);
+                state->store(-1);
+            }
+        });
+        for (int i = 0; i < 160 && state->load() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
-    });
-    // Tunggu callback (thread pompa memprosesnya) sampai ~3 detik.
-    for (int i = 0; i < 120; ++i) {
-        int r = g_updateResult.load();
-        if (r != 0) return r == 1 ? JNI_TRUE : JNI_FALSE;
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        int r = state->load();
+        if (r == -1) error = *message;
+        if (r == 0) error = "tidak ada balasan";
+        return r == 1;
+    };
+
+    if (!g_rpcClient) {
+        g_rpcClient = std::make_shared<discordpp::Client>();
+        g_rpcClient->SetApplicationId(g_appId);
     }
-    return JNI_FALSE;
+    std::string rpcError;
+    std::string loginError;
+    bool ok = send(g_rpcClient, rpcError);
+    std::string note;
+    if (ok) {
+        note = "terkirim lewat RPC langsung";
+    } else {
+        ok = send(g_client, loginError);
+        note = "RPC gagal (" + rpcError + "); koneksi login " +
+               (ok ? "berhasil" : "gagal (" + loginError + ")");
+    }
+    MP_LOGI("UpdateRichPresence: %s", note.c_str());
+    g_lastPresenceOk.store(ok ? 1 : 0);
+    g_lastPresenceAt.store(nowMs);
+    {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        g_lastError = note;
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
 #else
     (void)env; (void)type; (void)name; (void)details; (void)state;
     (void)largeImage; (void)largeText; (void)smallImage; (void)smallText;
@@ -409,6 +435,7 @@ Java_id_mypresence_app_DiscordNative_nativeUpdatePresence(
 extern "C" JNIEXPORT void JNICALL
 Java_id_mypresence_app_DiscordNative_nativeClearPresence(JNIEnv*, jclass) {
 #if MY_PRESENCE_HAS_SDK
+    if (g_rpcClient) g_rpcClient->ClearRichPresence();
     if (g_client) g_client->ClearRichPresence();
 #endif
 }
@@ -416,6 +443,7 @@ Java_id_mypresence_app_DiscordNative_nativeClearPresence(JNIEnv*, jclass) {
 extern "C" JNIEXPORT void JNICALL
 Java_id_mypresence_app_DiscordNative_nativeShutdown(JNIEnv*, jclass) {
 #if MY_PRESENCE_HAS_SDK
+    if (g_rpcClient) g_rpcClient->ClearRichPresence();
     if (g_client) g_client->ClearRichPresence();
     stopPump();
 #endif
