@@ -117,7 +117,11 @@ for spec in "1:02-aplikasi" "2:03-pengaturan" "3:04-izin" "4:05-akun" "0:06-kemb
     h=$(md5sum "$OUT_DIR/${name}.png" 2>/dev/null | cut -d' ' -f1)
     sz=$(stat -c%s "$OUT_DIR/${name}.png" 2>/dev/null || echo 0)
     if [ "$h" != "$prev_hash" ] && [ "$sz" -ge 100000 ]; then
-      echo "  tab $idx berubah setelah $i detik (${sz} byte)."
+      # Beri waktu transisi (AnimatedSwitcher) selesai, lalu ambil
+      # screenshot final yang sudah menetap.
+      sleep 2
+      adb exec-out screencap -p > "$OUT_DIR/${name}.png" 2>/dev/null || true
+      echo "  tab $idx berubah setelah $i detik (${sz} byte), screenshot final diambil."
       break
     fi
     if [ "$i" -eq 12 ]; then
